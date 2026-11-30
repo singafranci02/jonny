@@ -82,20 +82,30 @@ any time, from either Mac. The agent adds what it learns under the last heading.
 
 README_TEMPLATE = """# Jarvis
 
-This is the main folder Jarvis and its area agents work in. It lives in iCloud
-Drive, so it is the same on every Mac signed in to your Apple ID.
+The folder Jarvis and his area agents work in. It lives in iCloud Drive, so it
+is the same on every Mac signed in to your Apple ID, and on your phone.
+
+## Who owns what
 
 {area_lines}
-- Inbox/: drop anything here that hasn't found a home yet; Jarvis can sort it.
-- _trash/: older versions of files, kept automatically before any overwrite.
-- _backups/: nightly copies of Jarvis's reminders/tasks/logs database.
+- Inbox/: Jarvis. Anything not sorted yet; photos and files sent on Telegram
+  land in Inbox/Telegram/ and Jarvis moves them to the right area.
 
-Each area folder has a CONTEXT.md: what matters in that area (goals, routines,
-people, dates). Its agent reads it before every task. Fill these in: it is the
-single biggest upgrade to how useful the agents are.
+Each area agent can only write inside its own folder. Jarvis can write anywhere
+in here, and nowhere else on the Mac.
 
-Reminders, tasks and logs themselves live in a database on the Mac mini (a
-live database must not sit in iCloud); the dashboard and Telegram show them.
+## How it stays tidy
+
+- Every area folder starts with CONTEXT.md: the agent's brief about that part
+  of your life, read before every task. Fill these in.
+- Bigger topics get a subfolder named in Title Case (Weekly Reviews/).
+- File names are lowercase-with-dashes; dated files start with the date.
+- Nothing is ever deleted: before a file is changed or replaced, the old
+  version goes to _trash/, in the same subfolders.
+- _backups/: nightly copies of Jarvis's reminders/tasks/logs database (the
+  live one stays on the Mac, because a live database must not sit in iCloud).
+
+Code isn't kept here: it lives in its own folders and goes through git.
 """
 
 
@@ -120,7 +130,7 @@ def ensure_folders(cfg: dict) -> dict:
             created.append(f"{a.folder}/CONTEXT.md")
     readme = root / "README.md"
     if not readme.exists():
-        lines = "\n".join(f"- {a.folder}/: {a.blurb}" for a in areas)
+        lines = "\n".join(f"- {a.folder}/: the {a.name} agent. {a.blurb}." for a in areas)
         readme.write_text(README_TEMPLATE.format(area_lines=lines))
         created.append("README.md")
     return {"root": str(root), "created": created}

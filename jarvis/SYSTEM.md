@@ -212,7 +212,10 @@ area than Jarvis carries in every turn:
 
 - **its folder** in the main folder, `iCloud Drive/Jarvis/<Area>/`. The
   workspace now lives in iCloud, so it is the same on every Mac. Its file
-  tools are confined to that folder.
+  tools are confined to that folder, which holds documents only: old
+  versions go to the main folder's `_trash/<Area>/`, in the same subfolders
+  as the file (Jarvis's own tools use the same layout, so all versions of a
+  file end up side by side). Subfolders are named in Title Case by topic.
 - **a `CONTEXT.md` brief**: goals, routines, people, dates. It is read before
   every task, and the agent adds what it learns.
 - **that area's reminders, tasks, goals, notes and logs.**
