@@ -9,8 +9,9 @@
 attach(session) gives a Session the life tools, the delegate tool, the
 read-only project_* tools over his other projects (sources.py; each area
 agent sees only its own area's) and find/map/map_note over the index of
-everything readable (index.py), and mac_task/mac_jobs to hand work to Claude
-Code on the Mac (mac.py). The server additionally runs LifeService
+everything readable (index.py), mac_task/mac_jobs to hand work to Claude
+Code on the Mac (mac.py), and Gmail, Calendar and Drive over his Google
+accounts once they're set up (google.py). The server additionally runs LifeService
 (Telegram + scheduler, and it runs the Mac jobs); see service.py.
 """
 
@@ -23,6 +24,7 @@ from .agents import AreaAgents
 from .areas import Area, load_areas, workspace_root
 from .clock import Clock
 from .coach import Coach, build_coach_tools
+from .google import Google, build_google_tools
 from .index import Index, build_index_tools
 from .mac import MacJobs, build_mac_tools
 from .sources import Source, build_source_tools, load_sources
@@ -42,6 +44,7 @@ class LifeContext:
     coach: Coach | None = None
     index: Index | None = None
     mac: MacJobs | None = None
+    google: Google | None = None
 
 
 def system_timezone() -> str | None:
@@ -84,8 +87,10 @@ def make_context(cfg: dict, base_tools: list) -> LifeContext:
     agents.strava, agents.coach, agents.index = strava, coach, index
     # work for Claude Code on this Mac: jobs live in life.db; only the server runs them
     mac = MacJobs(store, clock, ROOT, sources, cfg, folder=workspace_root(cfg), owner=lcfg.get("owner", "the user"))
+    # his Google accounts (any number): tokens in data/google.json, never in life.db
+    google = Google(store, clock, ROOT / "data" / "google.json")
     return LifeContext(clock=clock, store=store, areas=areas, agents=agents, sources=sources, strava=strava,
-                       coach=coach, index=index, mac=mac)
+                       coach=coach, index=index, mac=mac, google=google)
 
 
 def attach(session) -> LifeContext:
@@ -98,5 +103,7 @@ def attach(session) -> LifeContext:
     session.tools.extend(build_strava_tools(ctx.strava))
     session.tools.extend(build_coach_tools(ctx.coach))
     session.tools.extend(build_mac_tools(ctx.mac))
+    if ctx.google.keys():  # once set up; accounts are added later from Telegram, no restart needed
+        session.tools.extend(build_google_tools(ctx.google))
     session.tools.append(ctx.agents.delegate_tool())
     return ctx

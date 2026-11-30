@@ -247,7 +247,12 @@ life:
         overdue, the next step of each project in stage doing, today's
         workout in one line from coach_today (session name and the main
         lift's target, or the run; skip on rest days), and one line naming
-        the thing to focus on. Skip empty parts; if nothing is on, one
+        the thing to focus on. If you have calendar_events, add today's
+        events (time + title). If you have gmail_search, search
+        "is:unread in:inbox newer_than:2d -category:promotions
+        -category:social -category:updates" and name at most 3 emails that
+        need him (who + what they want), one line each; skip newsletters
+        and receipts. Skip empty parts; if nothing is on, one
         line saying so. On Mondays, add one line with this week's deadlines
         and any project waiting for more than a week.
     - key: evening-checkin

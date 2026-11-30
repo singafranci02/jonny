@@ -454,6 +454,9 @@ class FakeTelegram:
     async def edit_keyboard(self, chat_id, mid, keyboard):
         self.keyboard_edits.append(keyboard)
 
+    async def download(self, file_id):
+        return self.files[file_id]
+
     async def close(self):
         pass
 
@@ -2321,3 +2324,369 @@ def test_mac_command_parsing():
     assert parse_command("/mac clean my downloads", names) == (None, "clean my downloads")
     assert parse_command("/mac note: buy milk", names) == (None, "note: buy milk")
     assert parse_command("/mac@Bot", names) == (None, "")
+
+
+# ---------------------------------------------------------------- Google: Gmail, Calendar, Drive (several accounts)
+
+
+def _b64(text: str) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+def _id_token(email: str) -> str:
+    return "h." + _b64(json.dumps({"email": email})) + ".sig"
+
+
+class FakeGoogleHTTP:
+    """Google's token, Gmail, Calendar and Drive endpoints for two accounts:
+    code c1 signs in me@example.com, c2 me@work.example.com."""
+
+    ACCOUNTS = {"c1": "me@example.com", "c2": "me@work.example.com"}
+
+    def __init__(self, tmp_path):
+        self.calls, self.drafts, self.modified, self.created = [], [], [], []
+        self.dead = set()  # refresh tokens Google no longer honours
+        self.docx = _docx(tmp_path / "plan.docx", "Launch plan: crisps in 40 cafes by March").read_bytes()
+        now = utc_now()
+        self.mail = {
+            "me@example.com": [
+                {"id": "m1", "threadId": "t1", "labelIds": ["INBOX", "UNREAD"], "internalDate": str(int((now - timedelta(hours=2)).timestamp() * 1000)),
+                 "snippet": "Can you confirm Saturday?", "headers": {"From": "Ann Lee <ann@example.org>", "Subject": "Saturday"}},
+            ],
+            "me@work.example.com": [
+                {"id": "w1", "threadId": "t2", "labelIds": ["INBOX"], "internalDate": str(int((now - timedelta(hours=1)).timestamp() * 1000)),
+                 "snippet": "Invoice attached &amp; due Friday", "headers": {"From": "supplier@example.net", "Subject": "Invoice 42"}},
+            ],
+        }
+
+    def _resp(self, status=200, body=None, content=b""):
+        return SimpleNamespace(status_code=status, json=lambda: body if body is not None else {}, text=json.dumps(body or {}),
+                               content=content)
+
+    def request(self, method, url, params=None, data=None, json=None, headers=None):
+        self.calls.append((method, url, params, data, json))
+        if url.endswith("/token"):
+            if data["grant_type"] == "authorization_code":
+                from src.life.google import SCOPES
+
+                email = self.ACCOUNTS[data["code"].split("-")[0]]
+                assert data["code_verifier"] and data["redirect_uri"] == "http://localhost"
+                scope = "openid email https://www.googleapis.com/auth/gmail.modify" if "partial" in data["code"] \
+                    else " ".join(SCOPES)  # c1-partial: he unticked Calendar and Drive
+                return self._resp(body={"access_token": f"acc|{email}|0", "refresh_token": f"ref|{email}",
+                                        "expires_in": 3600, "id_token": _id_token(email), "scope": scope})
+            if data["refresh_token"] in self.dead:
+                return self._resp(400, {"error": "invalid_grant", "error_description": "Token has been expired or revoked."})
+            email = data["refresh_token"].split("|")[1]
+            return self._resp(body={"access_token": f"acc|{email}|1", "expires_in": 3600})
+        if url.endswith("/revoke"):
+            return self._resp()
+        acc = headers["Authorization"].split("|")[1]
+        mail = {m["id"]: m for m in self.mail.get(acc, [])}
+        if url.endswith("/messages") and method == "GET":
+            return self._resp(body={"messages": [{"id": m["id"], "threadId": m["threadId"]} for m in mail.values()]})
+        if "/messages/batchModify" in url:
+            self.modified.append((acc, json))
+            return self._resp()
+        if "/messages/" in url:
+            mid = url.rsplit("/", 1)[1]
+            if mid not in mail:
+                return self._resp(404, {"error": {"message": "Not Found"}})
+            m = mail[mid]
+            hdrs = [{"name": k, "value": v} for k, v in {**m["headers"], "Message-ID": f"<{mid}@mail>"}.items()]
+            return self._resp(body={**{k: v for k, v in m.items() if k != "headers"}, "payload": {"headers": hdrs}})
+        if "/threads/" in url:
+            tid = url.rsplit("/", 1)[1]
+            if tid == "t1":
+                body = "Hi, can you confirm Saturday at 10?\n\nOn Mon, someone wrote:\n> old stuff"
+                parts = [{"mimeType": "text/plain", "body": {"data": _b64(body)}},
+                         {"mimeType": "application/pdf", "filename": "map.pdf", "body": {}}]
+                payload = {"mimeType": "multipart/mixed", "headers": [
+                    {"name": "From", "value": "Ann Lee <ann@example.org>"}, {"name": "To", "value": "me@example.com"},
+                    {"name": "Subject", "value": "Saturday"}, {"name": "Date", "value": "Mon, 30 Nov 2026 09:00 +1100"}],
+                    "parts": parts}
+                return self._resp(body={"id": "t1", "messages": [{"id": "m1", "threadId": "t1", "labelIds": [],
+                                                                     "internalDate": "0", "payload": payload}]})
+            return self._resp(404, {"error": {"message": "Not Found"}})
+        if url.endswith("/drafts"):
+            self.drafts.append((acc, json))
+            return self._resp(body={"id": "d1"})
+        if url.endswith("/calendarList"):
+            items = [{"id": "primary-" + acc, "summary": acc, "primary": True},
+                     {"id": "hidden", "summary": "Holidays", "selected": False}]
+            if acc == "me@example.com":
+                items.append({"id": "family#cal", "summary": "Family", "selected": True})
+            return self._resp(body={"items": items})
+        if "/events" in url and method == "GET":
+            assert "hidden" not in url
+            day = (utc_now() + timedelta(days=1)).astimezone(Clock(TZ).tz).date()
+            base = {"start": {"dateTime": f"{day}T09:00:00+11:00"}, "end": {"dateTime": f"{day}T10:00:00+11:00"}}
+            if "family" in url:
+                return self._resp(body={"items": [
+                    {"id": "e1-copy", "iCalUID": "same@g", "summary": "Standup", **base},  # also on another calendar
+                    {"id": "e9", "summary": "Bday", "start": {"date": str(day)}, "end": {"date": str(day + timedelta(days=1))}}]})
+            if acc == "me@work.example.com":
+                return self._resp(body={"items": [
+                    {"id": "e2", "summary": "Supplier call", "location": "Zoom", "start": {"dateTime": f"{day}T14:00:00+11:00"},
+                     "end": {"dateTime": f"{day}T14:30:00+11:00"}, "attendees": [{"self": True, "responseStatus": "needsAction"}]},
+                    {"id": "e3", "summary": "Declined thing", **base, "attendees": [{"self": True, "responseStatus": "declined"}]}]})
+            return self._resp(body={"items": [{"id": "e1", "iCalUID": "same@g", "summary": "Standup", **base},
+                                               {"id": "e4", "status": "cancelled", **base}]})
+        if url.endswith("/calendars/primary/events"):
+            self.created.append((acc, json))
+            return self._resp(body={"id": "new", **json})
+        if url.endswith("/files") and method == "GET":
+            files = [{"id": "doc1", "name": "Plan", "mimeType": "application/vnd.google-apps.document",
+                      "modifiedTime": "2026-11-20T10:00:00Z"},
+                     {"id": "f2", "name": "plan.docx", "mimeType": "application/vnd.openxmlformats-officedocument."
+                      "wordprocessingml.document", "modifiedTime": "2026-11-25T10:00:00Z", "size": "900"}]
+            return self._resp(body={"files": files if acc == "me@work.example.com" else []})
+        if url.endswith("/export"):
+            return self._resp(content=b"Plan\nCafes first, then gyms.")
+        if "/files/" in url:
+            fid = url.rsplit("/", 1)[1]
+            if (params or {}).get("alt") == "media":
+                return self._resp(content=self.docx)
+            return self._resp(body={"doc1": {"id": "doc1", "name": "Plan", "mimeType": "application/vnd.google-apps.document",
+                                             "modifiedTime": "2026-11-20T10:00:00Z"},
+                                    "f2": {"id": "f2", "name": "plan.docx", "mimeType": "x", "size": "900",
+                                           "modifiedTime": "2026-11-25T10:00:00Z"}}[fid])
+        raise AssertionError(f"unexpected {method} {url}")
+
+
+def _google(store, clock, tmp_path, monkeypatch, keys=True):
+    from src.life.google import Google
+
+    if keys:
+        monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid.apps.googleusercontent.com")
+        monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "shh")
+    else:
+        monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    http = FakeGoogleHTTP(tmp_path)
+    return Google(store, clock, tmp_path / "google.json", http=http), http
+
+
+def _connect(g, code):
+    from urllib.parse import parse_qs, urlparse
+
+    url = g.connect_url()
+    q = parse_qs(urlparse(url).query)
+    state = q["state"][0]
+    scope = "+".join(q["scope"][0].split())
+    return g.finish_connect(f"here: http://localhost/?state={state}&code={code}&scope={scope} thanks")
+
+
+def test_google_connects_several_accounts_and_reads_mail(store, clock, tmp_path, monkeypatch):
+    import base64
+    import os
+    import stat
+    from urllib.parse import parse_qs, urlparse
+
+    from src.life import google as gg
+
+    g, http = _google(store, clock, tmp_path, monkeypatch, keys=False)
+    with pytest.raises(gg.GoogleError, match="isn't set up"):
+        g.resolve(None)
+    g, http = _google(store, clock, tmp_path, monkeypatch)
+    with pytest.raises(gg.GoogleError, match="no Google account is connected"):
+        g.resolve(None)
+    q = parse_qs(urlparse(g.connect_url()).query)
+    assert "https://www.googleapis.com/auth/gmail.modify" in q["scope"][0] and q["access_type"] == ["offline"]
+    assert q["code_challenge_method"] == ["S256"] and "select_account" in q["prompt"][0]
+    assert q["redirect_uri"] == ["http://localhost"]
+
+    with pytest.raises(gg.GoogleError, match="connected, but without: calendar.readonly, calendar.events, drive"):
+        _connect(g, "c1-partial")
+    assert _connect(g, "c1") == "me@example.com"  # signing in again replaces it
+    assert _connect(g, "c2") == "me@work.example.com"
+    assert g.accounts() == ["me@example.com", "me@work.example.com"]
+    assert stat.S_IMODE(os.stat(tmp_path / "google.json").st_mode) == 0o600
+    with pytest.raises(gg.GoogleError, match="old or not from me"):
+        g.finish_connect("http://localhost/?state=nope&code=c1")
+    assert gg.Google.looks_like_callback("http://localhost/?state=a&code=b&scope=x")
+    assert not gg.Google.looks_like_callback("http://localhost/exchange_token?state=a&code=b")  # Strava's
+
+    tools = {t.name: t for t in gg.build_google_tools(g)}
+    out, err = tools["gmail_search"].run({"query": "in:inbox"})
+    assert not err
+    first, second = out.splitlines()
+    assert first.startswith("[me@work.example.com]") and "supplier@example.net · Invoice 42" in first
+    assert "Invoice attached & due Friday" in first and "(id w1)" in first
+    assert second.startswith("● [me@example.com]") and "Ann Lee · Saturday" in second
+    out, _ = tools["gmail_search"].run({"query": "in:inbox", "account": "work"})
+    assert "Invoice 42" in out and "Saturday" not in out
+    out, err = tools["gmail_search"].run({"account": "example"})
+    assert err and "matches me@example.com, me@work.example.com: name one" in out
+
+    out, err = tools["gmail_read"].run({"id": "m1", "account": "me@example.com"})  # a message id finds its thread
+    assert not err and "can you confirm Saturday at 10?" in out and "old stuff" not in out and "Attached: map.pdf" in out
+
+    out, err = tools["gmail_draft"].run({"body": "Yes, see you then.", "reply_to_id": "m1", "account": "me@example.com"})
+    assert not err and out.startswith("Draft saved in me@example.com Drafts (not sent): to Ann Lee <ann@example.org>")
+    acc, body = http.drafts[-1]
+    raw = base64.urlsafe_b64decode(body["message"]["raw"]).decode()
+    assert body["message"]["threadId"] == "t1" and "Subject: Re: Saturday" in raw and "In-Reply-To: <m1@mail>" in raw
+    assert not any(c[1].endswith("/send") for c in http.calls)  # nothing is ever sent
+
+    out, err = tools["gmail_update"].run({"ids": ["w1"], "action": "archive", "account": "work"})
+    assert not err and out == "Archive: 1 email."
+    assert http.modified[-1] == ("me@work.example.com", {"ids": ["w1"], "addLabelIds": [], "removeLabelIds": ["INBOX"]})
+
+
+def test_google_calendar_drive_and_a_lost_sign_in(store, clock, tmp_path, monkeypatch):
+    from src.life import google as gg
+
+    g, http = _google(store, clock, tmp_path, monkeypatch)
+    _connect(g, "c1"), _connect(g, "c2")
+    tools = {t.name: t for t in gg.build_google_tools(g)}
+
+    out, err = tools["calendar_events"].run({})
+    assert not err
+    lines = out.splitlines()
+    assert sum("Standup" in ln for ln in lines) == 1  # the same meeting on two calendars shows once
+    assert any("Bday" in ln and "(all day)" in ln and "(Family)" in ln for ln in lines)
+    assert any(ln.startswith("[me@work.example.com]") and "14:00–14:30 · Supplier call · Zoom · [not accepted yet]" in ln
+               for ln in lines)
+    assert "Declined" not in out and "no title" not in out  # declined and cancelled ones are left out
+
+    out, err = tools["calendar_add"].run({"title": "Dentist", "start": "2026-12-03T15:00", "account": "me@example.com"})
+    assert not err and out.startswith("Added to me@example.com's calendar: Dentist,") and "15:00–16:00" in out
+    _, body = http.created[-1]
+    assert body["start"] == {"dateTime": "2026-12-03T15:00:00+11:00", "timeZone": TZ}
+    tools["calendar_add"].run({"title": "Trip", "start": "2026-12-10", "end": "2026-12-12", "all_day": True})
+    acc, body = http.created[-1]
+    assert acc == "me@example.com" and body["start"] == {"date": "2026-12-10"} and body["end"] == {"date": "2026-12-13"}
+
+    out, _ = tools["drive_search"].run({"query": "plan"})
+    assert out.splitlines()[0].startswith("[me@work.example.com] plan.docx") and "id doc1" in out
+    out, err = tools["drive_read"].run({"id": "doc1", "account": "work"})
+    assert not err and "Cafes first, then gyms." in out
+    out, err = tools["drive_read"].run({"id": "f2", "account": "work"})
+    assert not err and "crisps in 40 cafes by March" in out
+
+    # one account's sign-in ends: it says so, the other still answers
+    data = json.loads((tmp_path / "google.json").read_text())
+    data["accounts"]["me@example.com"]["expires_at"] = 0
+    (tmp_path / "google.json").write_text(json.dumps(data))
+    http.dead.add("ref|me@example.com")
+    out, err = tools["gmail_search"].run({})
+    assert not err and "Invoice 42" in out and "me@example.com needs signing in again" in out
+    assert g.broken() == ["me@example.com"]
+    assert g.disconnect("work") == "me@work.example.com" and g.accounts() == ["me@example.com"]
+
+
+def test_service_connects_google_on_telegram(cfg, store, clock, monkeypatch, tmp_path):
+    from urllib.parse import parse_qs, urlparse
+
+    from src.life import google as gg
+
+    svc = _service(cfg, store, clock, monkeypatch)
+    g, _ = _google(store, clock, tmp_path, monkeypatch, keys=False)
+    svc.life.google = g
+    msg = {"message_id": 1, "chat": {"id": 42}, "text": "/google"}
+    asyncio.run(svc._on_message(msg))
+    assert svc.tg.sent[-1][1] == gg.SETUP
+
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "shh")
+    asyncio.run(svc._on_message(msg))
+    _, text, kb = svc.tg.sent[-1]
+    assert text.startswith("Tap Connect Google") and kb["inline_keyboard"][0][0]["text"] == "Connect Google"
+    state = parse_qs(urlparse(kb["inline_keyboard"][0][0]["url"]).query)["state"][0]
+    pasted = {"message_id": 2, "chat": {"id": 42}, "text": f"http://localhost/?state={state}&code=c2&scope=x"}
+    asyncio.run(svc._on_message(pasted))
+    assert svc.tg.sent[-1][1].startswith("Connected me@work.example.com: Gmail, Calendar and Drive are ready.")
+    asyncio.run(svc._on_message(msg))
+    assert svc.tg.sent[-1][1].startswith("Connected:\n✓ me@work.example.com\n\nTap Connect Google")
+    asyncio.run(svc._on_message({"message_id": 3, "chat": {"id": 42}, "text": "/google remove work"}))
+    assert svc.tg.sent[-1][1] == "Removed me@work.example.com." and g.accounts() == []
+    assert svc.session.calls == []  # all without a model turn
+    assert svc.status_dict()["google"] == {"keys": True, "accounts": [], "needs_sign_in": []}
+
+
+
+# ---------------------------------------------------------------- voice notes, photos and files on Telegram
+
+
+def test_media_helpers(tmp_path):
+    import shutil
+
+    from src.life import media
+
+    now = datetime(2026, 11, 30, 14, 12)
+    assert media.kind({"voice": {"file_id": "v"}}) == "voice" and media.kind({"video_note": {"file_id": "v"}}) == "voice"
+    assert media.kind({"photo": [{"file_id": "s"}, {"file_id": "big"}]}) == "photo"
+    assert media.attachment({"photo": [{"file_id": "s"}, {"file_id": "big"}]})["file_id"] == "big"
+    assert media.kind({"document": {"mime_type": "image/heic"}}) == "photo"
+    assert media.kind({"document": {"mime_type": "application/pdf"}}) == "file"
+    assert media.kind({"sticker": {}}) is None
+    assert media.file_name({"photo": [{}]}, now) == "2026-11-30 1412 photo.jpg"
+    assert media.file_name({"document": {"file_name": "../a/b:c.pdf"}}, now) == "2026-11-30 1412 -a-b-c.pdf"
+    first = media.save(tmp_path / "in", "x.pdf", b"1")
+    second = media.save(tmp_path / "in", "x.pdf", b"2")
+    assert first.name == "x.pdf" and second.name == "x (2).pdf" and first.read_bytes() == b"1"
+
+    doc = _docx(tmp_path / "lease.docx", "Rent is 2,100 a month, due on the 1st").read_bytes()
+    msg = media.file_message("my lease", "Inbox/Telegram/lease.docx", "lease.docx", doc)
+    assert msg.startswith("my lease\n\n[He sent a file, saved as Inbox/Telegram/lease.docx") and "due on the 1st" in msg
+    assert "can't be read here" in media.file_message("", "Inbox/Telegram/x.bin", "x.bin", b"\0\1\2" * 10)
+    assert media.photo_message("", "Inbox/Telegram/p.jpg", None).endswith("What it shows: (I couldn't read the image)]")
+    assert media.prepare_image(b"jpegbytes", "image/jpeg") == (b"jpegbytes", "image/jpeg")
+    if shutil.which("sips"):  # macOS: anything else becomes a JPEG first
+        import base64
+
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        data, mime = media.prepare_image(png, "image/heic")
+        assert mime == "image/jpeg" and data[:2] == b"\xff\xd8"
+    assert media.prepare_image(b"not an image", "image/heic") is None
+
+
+def test_service_takes_voice_notes_photos_and_files(cfg, store, clock, monkeypatch, tmp_path):
+    svc = _service(cfg, store, clock, monkeypatch, reply="Done.")
+    doc = _docx(tmp_path / "bill.docx", "Electricity bill: 182.40 due 12 December").read_bytes()
+    svc.tg.files = {"v1": b"ogg-opus", "p-small": b"tiny", "p1": b"\xff\xd8jpeg", "d1": doc}
+    heard = []
+    svc.transcribe = lambda data: heard.append(data) or "remind me to call mum at 6"
+    seen = []
+
+    async def vision(system, messages, tier="default", tools=None, on_text=None):
+        seen.append((messages, tier))
+        return SimpleNamespace(text="A receipt from Bean Cafe. Total $12.50, 30 Nov 2026.")
+
+    svc.session.llm = SimpleNamespace(chat=vision)
+    base = {"chat": {"id": 42}}
+
+    # a voice note: transcribed, then handled exactly as typed text
+    asyncio.run(svc._on_message({**base, "message_id": 1, "voice": {"file_id": "v1", "duration": 3}}))
+    assert heard == [b"ogg-opus"] and svc.session.calls[-1]["text"] == "remind me to call mum at 6"
+    assert svc.tg.sent[-1][1] == "Done."
+
+    # a photo: saved in the Jarvis folder, described, then Jarvis acts on it
+    photo = {**base, "message_id": 2, "caption": "lunch", "photo": [{"file_id": "p-small"}, {"file_id": "p1"}]}
+    asyncio.run(svc._on_message(photo))
+    saved = list((Path(cfg["workspace"]["path"]) / "Inbox" / "Telegram").glob("*photo.jpg"))
+    assert len(saved) == 1 and saved[0].read_bytes() == b"\xff\xd8jpeg"
+    text = svc.session.calls[-1]["text"]
+    assert text.startswith("lunch\n\n[He sent a photo, saved as Inbox/Telegram/") and "Total $12.50" in text
+    (messages, tier), = seen
+    image = messages[0]["content"][0]
+    assert image["type"] == "image" and image["source"]["media_type"] == "image/jpeg" and tier == "hard"
+    assert "His caption: lunch" in messages[0]["content"][1]["text"]
+
+    # a file: saved and read
+    asyncio.run(svc._on_message({**base, "message_id": 3, "document": {
+        "file_id": "d1", "file_name": "bill.docx", "mime_type": "application/vnd.openxmlformats", "file_size": len(doc)}}))
+    text = svc.session.calls[-1]["text"]
+    assert "[He sent a file, saved as Inbox/Telegram/" in text and "bill.docx" in text and "182.40 due 12 December" in text
+
+    # too big, or something it can't take
+    calls = len(svc.session.calls)
+    asyncio.run(svc._on_message({**base, "message_id": 4, "document": {"file_id": "x", "file_size": 30_000_000}}))
+    assert "over 20 MB" in svc.tg.sent[-1][1]
+    asyncio.run(svc._on_message({**base, "message_id": 5, "sticker": {"file_id": "s"}}))
+    assert svc.tg.sent[-1][1] == "I can read text, voice notes, photos and files."
+    svc.transcribe = lambda data: ""
+    asyncio.run(svc._on_message({**base, "message_id": 6, "voice": {"file_id": "v1"}}))
+    assert "couldn't make out any words" in svc.tg.sent[-1][1] and len(svc.session.calls) == calls

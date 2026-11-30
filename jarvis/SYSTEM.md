@@ -323,6 +323,40 @@ you (Telegram / voice / website) ──► Jarvis ── delegate (parallel) ─
   - **Restarts:** jobs are detached from the server, so a restart doesn't
     stop them. The new server picks them up again from `life.db` and
     `data/mac_jobs/<id>.jsonl`.
+- **Gmail, Calendar and Drive, for any number of Google accounts**
+  (`src/life/google.py`). One Google sign-in per account covers all three.
+  - **Setup:** a Google Cloud OAuth client of type Desktop app goes in
+    `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. The app must be
+    published ("In production"); in Testing, Google ends every sign-in
+    after 7 days.
+  - **Adding accounts:** `/google` sends a Connect link. He signs in, then
+    pastes back the address of the page that won't load
+    (`http://localhost/?…code=…`), the same as for Strava. Each account is
+    added the same way, and `/google remove <account>` takes one off.
+  - **Storage:** tokens are kept in `data/google.json` (owner-only), never
+    in `life.db` or the backups. The code calls Google's REST APIs over
+    httpx, with no Google libraries.
+  - **Tools (Jarvis only):** `gmail_search`, `gmail_read`, `gmail_draft`
+    (drafts only: nothing is ever sent), `gmail_update` (archive, read,
+    star), `calendar_events`, `calendar_add`, `drive_search` and
+    `drive_read`. Searches cover every account unless one is named, and
+    every result says which account it came from.
+  - **Lost sign-ins:** if one account's sign-in ends, its results say so and
+    the other accounts still answer.
+  - **Morning brief:** it adds today's events and up to 3 emails that need
+    him.
+- **Voice notes, photos and files on Telegram** (`src/life/media.py`):
+  - A voice note is transcribed on the Mac with the same faster-whisper
+    model as `/stt`, then handled exactly as if he'd typed it.
+  - A photo or file is first saved to `Inbox/Telegram/` in the Jarvis
+    folder.
+  - A photo goes through one vision call on the `hard` tier, which says
+    what it is and copies out its text. HEIC or oversized images are
+    converted with macOS `sips` first.
+  - A file's text is read with `documents.py`.
+  - Jarvis then gets the photo description or file text, with his caption,
+    and acts on it: a reminder, a calendar event, a log entry, or moving
+    the file to the right area folder.
 - **Memory that survives restarts** (ideas from LangGraph, without the
   library): each area agent's runs are recorded in `agent_runs` as they
   happen (task, every verified change, report), and the agent sees its last
@@ -451,6 +485,7 @@ Jarvis/  (the brain)
                          Telegram polling, scheduler + check-ins, /life/* API, `make life`,
                          index.py (find/map/map_note: where everything is)
                          mac.py (mac_task: Claude Code jobs on the Mac, from Telegram)
+                         google.py (Gmail/Calendar/Drive, several accounts), media.py (voice/photos/files)
   tests/                 `make test` (no network): the life organiser + turn-loop hooks
     context.py           assembles profile + memories + knowledge into the prompt
     wakeword/            "hey jarvis" gate + conversation window
