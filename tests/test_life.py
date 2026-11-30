@@ -1311,6 +1311,24 @@ home: {{area: projects, path: "~"}}
         t["project_list"].run({})[0]
 
 
+def test_old_versions_go_to_one_trash_that_mirrors_the_folders(cfg, store, clock):
+    from src.tools import workspace as W
+
+    root = Path(cfg["workspace"]["path"])
+    agents = _agents(cfg, store, clock, FakeAnthropic([]))
+    tools = {t.name: t for t in agents.tools_for(agents.by_id["fitness"])}
+    tools["ws_create_file"].run({"name": "Plans/week.md", "content": "v1"})
+    tools["ws_edit_file"].run({"name": "Plans/week.md", "find": "v1", "replace": "v2"})
+    assert (root / "Fitness" / "Plans" / "week.md").read_text() == "v2"
+    assert not (root / "Fitness" / "_trash").exists()  # area folders hold documents only
+    old = list((root / "_trash" / "Fitness" / "Plans").iterdir())
+    assert len(old) == 1 and old[0].name.startswith("week.md.") and old[0].read_text() == "v1"
+    # Jarvis's own tools put a version of the same file in the same place
+    W.edit_file(cfg, "Fitness/Plans/week.md", "v2", "v3")
+    assert len(list((root / "_trash" / "Fitness" / "Plans").iterdir())) == 2
+    assert "_trash" not in W.list_files(cfg)
+
+
 def test_area_agents_get_their_own_projects(cfg, store, clock, tmp_path):
     from src.life.sources import Source
 

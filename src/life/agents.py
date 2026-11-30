@@ -55,7 +55,7 @@ def area_system(area: Area, owner: str, tz_name: str, projects: bool = False) ->
 
 {area.focus}
 
-Your folder is "{area.folder}/" inside the Jarvis folder in iCloud Drive (it syncs to all of {owner}'s Macs). Your file tools work only inside it. Keep it organised: list it before creating files, use clear lowercase-with-dashes filenames, one file per plan or topic, subfolders for bigger topics (for example one per project), and update existing files instead of creating near-duplicates.
+Your folder is "{area.folder}/" inside the Jarvis folder in iCloud Drive (it syncs to all of {owner}'s Macs). Your file tools work only inside it. Keep it organised the way {owner} keeps his iCloud Drive: CONTEXT.md at the top, then subfolders named in Title Case by topic (Weekly Reviews/, Meal Plans/, one per project) rather than loose files. Map or list it before creating files, use clear lowercase-with-dashes filenames (dated ones start with the date: 2026-11-29.md), one file per plan or topic, and update existing files instead of creating near-duplicates. Old versions are kept for you automatically (in the main folder's _trash), so never make backup copies.
 
 CONTEXT.md in your folder is your standing brief about this part of {owner}'s life; its current text comes with every task. When a task reveals something durable about this area (a goal, a routine, a preference, a person, an important date), add it to CONTEXT.md under the right heading with ws_edit_file. Never remove what {owner} wrote there: when a fact stops being true, strike it through (~~old~~) and write the new one beside it, so the history stays.
 
@@ -131,7 +131,9 @@ class AreaAgents:
         from ..tools import workspace
 
         trash = (self.cfg.get("workspace", {}) or {}).get("trash_subdir", "_trash")
-        area_cfg = {"workspace": {"path": str(workspace_root(self.cfg) / area.folder), "trash_subdir": trash}}
+        root = workspace_root(self.cfg)
+        # old versions go to the main folder's _trash/<Area>/, not a _trash inside the area folder
+        area_cfg = {"workspace": {"path": str(root / area.folder), "trash_path": str(root / trash / area.folder)}}
         shared = [t for t in self.base_tools if t.name in SHARED_TOOL_NAMES]
         return [
             *workspace.build(area_cfg),  # confined to this area's folder

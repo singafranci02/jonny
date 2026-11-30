@@ -4,7 +4,7 @@ Confinement is real, not advisory: every path is realpath-resolved and must
 land inside the workspace (kills `..` escapes and symlinks pointing out).
 There is no delete — and because edits/overwrites can destroy content just
 as surely, every destructive write first copies the old version into
-_trash/ (timestamped). Every write is audit-logged.
+_trash/ (timestamped, in the same subfolders). Every write is audit-logged.
 """
 
 from __future__ import annotations
@@ -57,8 +57,12 @@ def _root(cfg: dict) -> Path:
 
 
 def _trash(cfg: dict) -> Path:
-    t = _root(cfg) / (cfg.get("workspace", {}) or {}).get("trash_subdir", "_trash")
-    t.mkdir(exist_ok=True)
+    """Where old versions go: trash_subdir inside the folder, or trash_path
+    (an area agent's tools point theirs at the main folder's _trash/<Area>,
+    so area folders hold only documents)."""
+    ws = cfg.get("workspace", {}) or {}
+    t = Path(ws["trash_path"]).expanduser() if ws.get("trash_path") else _root(cfg) / ws.get("trash_subdir", "_trash")
+    t.mkdir(parents=True, exist_ok=True)
     return t
 
 
@@ -101,7 +105,10 @@ def _version_to_trash(cfg: dict, path: Path) -> None:
     """Before any destructive write, keep the old content."""
     if path.exists() and path.is_file():
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")  # unique even within a second
-        shutil.copy2(path, _trash(cfg) / f"{path.name}.{stamp}")
+        # the trash mirrors the folders, so two CONTEXT.md files' versions never mix
+        dest = _trash(cfg) / path.parent.relative_to(_root(cfg))
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dest / f"{path.name}.{stamp}")
 
 
 def create_file(cfg: dict, name: str, content: str) -> str:
