@@ -209,7 +209,10 @@ life:
         and runs by fixed rules, so follow it rather than writing your own
         plan, and change it with coach_setup when his schedule or goal
         changes. In the weekly review, run coach_review and report adherence,
-        what progressed, the load ratio and the weight trend. Ask him to
+        what progressed, the load ratio and the weight trend, then lean_status:
+        his lean goal %, the week's score and
+        the one habit that cost the most points. His lean goal (body scans,
+        weigh-ins, waist, meals) is in lean_status; meals go in with meal_log. Ask him to
         weigh in 3+ times a week (life_log metric "weight"): the coach's
         calorie adjustment depends on it.
     - id: health
@@ -241,6 +244,7 @@ life:
       label: Daily 07:30 · morning brief
       time: "07:30"
       days: daily
+      buttons: weigh-in        # with a body scan: today's weight in one tap (+ waist on Sundays) and today's targets
       task: >-
         Morning brief. Call life_overview, then text him today's plan in a
         few short lines: what's due today (area emoji + item + time), anything
@@ -261,9 +265,11 @@ life:
       days: daily
       buttons: daily-log      # tap-to-log sleep / mood / training under the message
       task: >-
-        Evening check-in, one short line, e.g. "How was today?". Tap buttons
-        for sleep, mood and training are attached under your message
-        automatically, so don't ask for those numbers. Call life_overview; if
+        Evening check-in, one short line, e.g. "How was today? Lights out by
+        22:30." (his wind-down goal). Tap rows
+        (sleep and training, or with his lean goal protein, eating, training,
+        sleep, salt and alcohol, with his score) are attached under your
+        message automatically, so don't ask for those or repeat the score. Call life_overview; if
         tomorrow starts with something early, add it in a few words. Never
         say what's missing or empty.
     - key: weekly-review

@@ -248,6 +248,26 @@ you (Telegram / voice / website) ──► Jarvis ── delegate (parallel) ─
   7-day vs 28-day load ratio) swaps or trims sessions. The weekly review
   compares his weight trend with the goal's rate and moves the calorie
   adjustment `fuel_targets` uses. Tables `coach_sessions`, `coach_lifts`.
+- **The lean goal** (`src/life/lean.py`): one % for how far he is toward
+  a target body fat (default 11%), and one for how well the day served it.
+  A body scan (InBody, DEXA; `body_scan_add`, settings `body_scans`) anchors
+  it: goal % = fat lost since the first scan over the fat to lose while
+  keeping his lean mass. Between scans the fat is estimated from the 7-day
+  average weight (85% of a loss counts as fat) blended with the waist (the
+  change in relative fat mass, 64 - 20 x height / waist, applied to the
+  scan). Day % = protein 30, eating 30, training 20, sleep 10, salt and
+  alcohol 10. Input is about 30 seconds a day inside messages he already
+  gets: the morning brief (`buttons: weigh-in`) carries one-tap weight
+  buttons around his last weight (Sundays a waist row) and today's
+  targets; the evening check-in (`buttons: daily-log`) carries five rows
+  whose taps update the score line in place (`ln:` callbacks). Meals he
+  texts, says or photographs are estimated by Jarvis and logged with
+  `meal_log` (`protein_g`, `kcal` logs) and pre-tick the evening rows.
+  Calorie targets come from the scan's BMR (x 1.4 on a rest day, 500
+  under on a cut, +300/+500 on training/hard days, plus the coach's
+  adjustment); protein 2.6 g per kg of lean mass. `fuel_targets` uses the
+  same scan. No model calls. Tools: `lean_status`, `meal_log`,
+  `body_scan_add`, `lean_goal` (Jarvis and the Fitness agent).
 - **Strava** (`src/life/strava.py`, ported from MacroClaw): `/strava` on
   Telegram links an account (OAuth to a localhost address that is pasted
   back); activities then sync every 30 minutes into Fitness `workout` logs,
@@ -489,6 +509,7 @@ Jarvis/  (the brain)
                          index.py (find/map/map_note: where everything is)
                          mac.py (mac_task: Claude Code jobs on the Mac, from Telegram)
                          google.py (Gmail/Calendar/Drive, several accounts), media.py (voice/photos/files)
+                         lean.py (the lean goal: body scans, goal % and day %, meal_log)
   tests/                 `make test` (no network): the life organiser + turn-loop hooks
     context.py           assembles profile + memories + knowledge into the prompt
     wakeword/            "hey jarvis" gate + conversation window

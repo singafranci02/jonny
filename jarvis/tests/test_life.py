@@ -2708,3 +2708,130 @@ def test_service_takes_voice_notes_photos_and_files(cfg, store, clock, monkeypat
     svc.transcribe = lambda data: ""
     asyncio.run(svc._on_message({**base, "message_id": 6, "voice": {"file_id": "v1"}}))
     assert "couldn't make out any words" in svc.tg.sent[-1][1] and len(svc.session.calls) == calls
+
+
+# ---------------------------------------------------------------- the lean goal
+
+
+def test_lean_goal_from_a_scan_weigh_ins_and_the_waist(cfg, store, clock):
+    from src.life.lean import Lean, build_lean_tools
+
+    lean = Lean(store, clock, ["work", "fitness", "health"])
+    assert not lean.active() and "No body scan yet" in lean.status()
+    tools = {t.name: t for t in build_lean_tools(lean)}
+    scan_day = clock.today() - timedelta(days=40)
+    out = tools["body_scan_add"].func(date=scan_day.isoformat(), source="TestScan", weight_kg=90, body_fat_pct=20,
+                                      smm_kg=42, waist_cm=95, height_cm=180, trunk_fat_pct=170, limb_fat_pct=105,
+                                      visceral=7)
+    assert "lean mass 72 kg" in out and "Lean goal now 0%" in out
+    s = lean.scans()[-1]
+    assert s["fat_kg"] == 18 and s["bmr"] == 1925  # Katch-McArdle from the lean mass
+    p = lean.progress()
+    assert p["pct"] == 0 and p["target_weight"] == round(72 / 0.89, 1) and p["remaining"] == round(18 - 72 * .11 / .89, 1)
+    # targets from the scan: rest day = BMR x 1.4 - 500; protein 2.6 g per kg of lean mass
+    assert lean.targets("rest")["kcal"] == 2200 and lean.targets("rest")["protein_g"] == 190
+    assert lean.targets("train")["kcal"] == 2500 and lean.targets("hard")["kcal"] == 2700
+
+    # weigh-ins since the scan move the estimate; one from before the scan doesn't count
+    now = utc_now()
+    store.add_log("fitness", "weight", 95.0, "kg", None, now - timedelta(days=50))
+    for i, kg in enumerate([88.4, 88.0, 87.8, 87.8]):
+        store.add_log("fitness", "weight", kg, "kg", None, now - timedelta(days=i + 1))
+    p = lean.progress()
+    assert p["fat_kg"] == 16.3 and p["pct"] == 19  # 18 - 2 kg x 0.85; 1.7 of 9.1 kg to lose
+    lean.log_waist(93)
+    p2 = lean.progress()
+    assert 16.3 < p2["fat_kg"] < 17 and p2["pct"] < 19  # the waist moved less than the scale
+    st = lean.status()
+    assert "Lean goal: " in st and "Muscular base" in st and "Stores fat centrally" in st
+    assert "Visceral fat level 7" in st and "Next scan due" in st and "(overdue)" not in st
+    assert "not enough weigh-ins for a trend" in st
+    for d, kg in ((20, 89.6), (15, 89.0), (10, 88.6)):
+        store.add_log("fitness", "weight", kg, "kg", None, now - timedelta(days=d))
+    assert lean.fat_rate() > 0.3 and "the goal around" in lean.status()
+    assert tools["lean_goal"].func(target_body_fat_pct=12).startswith("Target set to 12%")
+    with pytest.raises(ValueError):
+        lean.add_scan(scan_day.isoformat(), weight_kg=90)  # nothing about fat
+    with pytest.raises(ValueError):
+        lean.add_scan(scan_day.isoformat(), weight_kg=900, body_fat_pct=20)
+
+
+def test_lean_day_score_meals_and_buttons(cfg, store, clock):
+    from src.life import lean as L
+
+    lean = L.Lean(store, clock, ["work", "fitness", "health"])
+    lean.add_scan((clock.today() - timedelta(days=10)).isoformat(), weight_kg=90, body_fat_pct=20)
+    assert lean.score()["pct"] is None and lean.week()["pct"] is None
+    out = L.build_lean_tools(lean)[1].func(description="200 g chicken, rice", protein_g=55, kcal=700)
+    assert out == "Logged ~55 g protein, ~700 kcal. Today 55/190 g protein, 700/2,200 kcal."
+    b = _buttons(L.day_keyboard(lean))
+    assert b["ln:p:0"] == "🥩 ✓<125" and b["ln:p:3"] == "190+ g"  # pre-ticked from the meal
+    assert lean.score()["pct"] == 0
+
+    for key, value in (("p", 3), ("e", 1), ("t", 1), ("s", 8), ("c", 2)):
+        lean.set(key, value)
+    assert lean.score()["pct"] == 100
+    lean.set("c", 0)  # alcohol
+    lean.set("s", 6)
+    assert lean.score()["pct"] == 86  # 30 + 30 + 20 + 6 + 0
+    lean.set("t", 0)  # a rest day with no training logged this week costs half
+    assert lean.score()["parts"]["t"] == (10, 20)
+    b = _buttons(L.day_keyboard(lean))
+    assert b["ln:p:3"] == "✓190+ g" and b["ln:c:2"] == "💧 Clean" and b["ln:c:0"] == "✓Alcohol" and b["ln:s:6"] == "✓6h"
+    assert lean.summary() == ("🎯 Lean goal 0% · today 76%\nMeals logged: 55/190 g protein · 700/2,200 kcal")
+    assert lean.week() == {"pct": 76, "days": 1, "weakest": "t"}
+    assert len(store.get_logs(None, "lean_clean")) == 1  # re-taps replace today's value
+
+    mk = _buttons(L.morning_keyboard(lean, waist=True))
+    assert mk["ln:w:89.0"] == "⚖ 89.0" and "ln:w:90.8" in mk and mk["ln:wo:0"] == "✏️ Weight"
+    assert mk["ln:xo:0"] == "✏️ Waist" and not any(k.startswith("ln:x:") for k in mk)  # no waist known yet
+    lean.log_weight(89.6)
+    assert _buttons(L.morning_keyboard(lean))["ln:w:89.6"] == "✓89.6"
+    assert lean.morning() == "🎯 ⚖ 89.6 kg · lean goal 4% · rest day: 2,200 kcal, 190 g protein"
+    assert all(len(k.encode()) <= 64 for k in mk)
+    with pytest.raises(ValueError):
+        lean.log_weight(8)
+
+
+def test_service_lean_goal_on_telegram(cfg, store, clock, monkeypatch):
+    from src.life import board
+    from src.life.lean import Lean
+
+    cfg["life"]["checkins"] += [
+        {"key": "evening", "label": "Daily 21:00", "time": "21:00", "days": "daily", "task": "How was today?",
+         "buttons": "daily-log"},
+        {"key": "brief", "label": "Daily 07:30", "time": "07:30", "days": "daily", "task": "Brief",
+         "buttons": "weigh-in"}]
+    svc = _service(cfg, store, clock, monkeypatch, reply="How was today?")
+    svc.life.lean = Lean(store, clock, [a.id for a in svc.areas])
+    btn = lambda data, text, kb=None: {"id": "cb", "data": data, "message": {  # noqa: E731
+        "chat": {"id": 42}, "message_id": 9, "text": text, "reply_markup": kb or {}}}
+
+    # no scan yet: the plain rows, and no weigh-in
+    asyncio.run(svc.run_checkin(svc.checkin_by_key("evening")))
+    assert svc.tg.sent[-1][2] == board.log_keyboard({"sleep": None, "mood": None, "trained": None})
+    asyncio.run(svc.run_checkin(svc.checkin_by_key("brief")))
+    assert svc.tg.sent[-1][2] is None
+
+    svc.life.lean.add_scan((clock.today() - timedelta(days=10)).isoformat(), weight_kg=90, body_fat_pct=20)
+    asyncio.run(svc.run_checkin(svc.checkin_by_key("evening")))
+    text, kb = svc.tg.sent[-1][1], svc.tg.sent[-1][2]
+    assert text == "How was today?\n\n🎯 Lean goal 0%" and "ln:p:3" in _buttons(kb)
+    asyncio.run(svc._on_button(btn("ln:p:3", text)))
+    assert svc.tg.answers[-1] == "🥩 Protein hit ✓" and svc.tg.edits[-1] == "How was today?\n\n🎯 Lean goal 0% · today 100%"
+    asyncio.run(svc._on_button(btn("ln:c:0", svc.tg.edits[-1])))
+    assert svc.tg.edits[-1].endswith("today 75%") and svc.tg.edits[-1].count("🎯") == 1
+
+    # the morning: one tap for the weight, or type it
+    svc.session.reply = "NOTHING"  # nothing else to say: the weigh-in still goes out
+    asyncio.run(svc.run_checkin(svc.checkin_by_key("brief")))
+    text, kb = svc.tg.sent[-1][1], svc.tg.sent[-1][2]
+    assert text.startswith("🎯 lean goal 0%") and "ln:w:89.0" in _buttons(kb)
+    asyncio.run(svc._on_button(btn("ln:w:89.0", text, kb)))
+    assert store.today_value("fitness", "weight") == 89.0 and svc.tg.edits[-1].startswith("🎯 ⚖ 89 kg · lean goal")
+    asyncio.run(svc._on_button(btn("ln:wo:0", text, kb)))
+    prompt_id = len(svc.tg.sent)
+    asyncio.run(svc._on_message({"chat": {"id": 42}, "text": "88,6 kg", "reply_to_message": {"message_id": prompt_id}}))
+    assert store.today_value("fitness", "weight") == 88.6 and svc.tg.sent[-1][1].startswith("⚖ 88.6 kg · lean goal")
+    assert len(store.get_logs(None, "weight")) == 1
+    assert svc.session.calls and all("[scheduled" in c["text"] for c in svc.session.calls)  # taps used no model

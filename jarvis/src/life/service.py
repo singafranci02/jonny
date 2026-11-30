@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from ..context import Conversation
-from . import board, coach as coaching, google as googling, mac as macjobs, media
+from . import board, coach as coaching, google as googling, lean as leaning, mac as macjobs, media
 from .areas import ensure_folders, folder_status, full_disk_access_target, inbox_name, workspace_root
 from .clock import from_iso, parse_days, to_iso, utc_now
 from .telegram import TelegramClient, TelegramError, reminder_keyboard
@@ -59,7 +59,9 @@ HELP = (
     "🏋 Train: today's workout. Tap ✓ hit, ⤴ easy, ↓ missed per lift, ⚖ to set a weight, then Finish\n"
     "➕ Add: a new project\n"
     "📅 Today: what's on\n"
-    "📝 Log: sleep, mood, training in one tap\n"
+    "📝 Log: today in a few taps (with a body scan: protein, eating, training, sleep, salt and alcohol)\n"
+    "🎯 Lean goal: send a body scan (InBody, DEXA) and it tracks your % to your target body fat; "
+    "tap your weight in the morning brief, and text or photograph meals for protein and calories\n"
     "/strava: connect Strava, so workouts log themselves\n"
     "/google: connect Gmail, Calendar and Drive (as many accounts as you like)\n"
     "🎙 Voice notes, photos and files work too: a receipt, a letter, a screenshot, a PDF\n"
@@ -77,7 +79,12 @@ class CheckIn:
     days: list[int] | None  # None = every day
     task: str
     catch_up_min: int = 120
-    buttons: str | None = None  # "daily-log": tap-to-log sleep/mood/training under the message
+    buttons: str | None = None  # "daily-log": tap-to-log rows under the message; "weigh-in": today's weight
+
+
+def _join(text: str, line: str) -> str:
+    """A check-in's text with the lean goal's line under it."""
+    return f"{text}\n\n{line}" if text and line else text or line
 
 
 class LifeService:
@@ -322,7 +329,12 @@ class LifeService:
                                   "New project: what's it called?", "Project name")
             return
         if text == board.MENU_LOG:
-            await self.tg.send(chat_id, "Log today:", board.log_keyboard(await self._log_values()))
+            lean = await asyncio.to_thread(self._lean)
+            if lean is not None:
+                line = await asyncio.to_thread(lean.summary)
+                await self.tg.send(chat_id, line, await asyncio.to_thread(leaning.day_keyboard, lean))
+            else:
+                await self.tg.send(chat_id, "Log today:", board.log_keyboard(await self._log_values()))
             return
         if self.mac is not None and re.match(r"/mac(@\w+)?(\s|$)", text, re.I):
             await self._on_mac_command(chat_id, text)
@@ -468,6 +480,11 @@ class LifeService:
 
     def _coach(self):
         return getattr(self.life, "coach", None)
+
+    def _lean(self):
+        """The lean goal, once there is a body scan (before that, the plain log rows)."""
+        lean = getattr(self.life, "lean", None)
+        return lean if lean is not None and lean.active() else None
 
     def _google(self):
         return getattr(self.life, "google", None)
@@ -640,6 +657,12 @@ class LifeService:
                 await self._on_coach_button(q, message, chat_id, action, rest)
             except Exception as e:
                 log.exception("coach button %r failed", q.get("data"))
+                await self.tg.answer_callback(q["id"], f"Couldn't: {e}"[:190])
+        elif action == "ln" and self._lean() is not None:
+            try:
+                await self._on_lean_button(q, message, chat_id, rest)
+            except Exception as e:
+                log.exception("lean button %r failed", q.get("data"))
                 await self.tg.answer_callback(q["id"], f"Couldn't: {e}"[:190])
         elif action == "mj" and self.mac is not None:
             try:
@@ -848,6 +871,18 @@ class LifeService:
                 await self.tg.send(chat_id, f"Couldn't set that: {e}. Tap ⚖ again.")
                 return True
             await self.tg.send(chat_id, *(await asyncio.to_thread(coaching.today_card, c)))
+        elif pending["kind"] in ("lean_weight", "lean_waist"):
+            lean = self._lean()
+            weight = pending["kind"] == "lean_weight"
+            try:
+                value = float(re.sub(r"[^0-9.,]", "", text).replace(",", "."))
+                await asyncio.to_thread(lean.log_weight if weight else lean.log_waist, value)
+            except (ValueError, TypeError, AttributeError):
+                await self.tg.send(chat_id, f"Couldn't log that. Send just the number, in {'kg' if weight else 'cm'}.")
+                return True
+            p = await asyncio.to_thread(lean.progress)
+            await self.tg.send(chat_id, f"{'⚖' if weight else '📏'} {value:g} {'kg' if weight else 'cm'} · "
+                                        f"lean goal {p['pct']}%")
         elif pending["kind"] == "new_project":
             title = " ".join(text.split())[:120]
             if pending.get("area") and self._area(pending["area"]):
@@ -1047,12 +1082,69 @@ class LifeService:
             learn=False,
         )
         text = (resp.text or "").strip()
-        if text and text.upper() != "NOTHING":
-            keyboard = board.log_keyboard(await self._log_values()) if ci.buttons == "daily-log" else None
+        if text.upper() == "NOTHING":
+            text = ""
+        text, keyboard = await self._checkin_extras(ci, text)
+        if text:
             await self.notify(text, "checkin", keyboard=keyboard)
         if resp.extra.get("research_topic"):
             asyncio.ensure_future(self._research(resp.extra["research_topic"]))
         return text
+
+    async def _checkin_extras(self, ci: CheckIn, text: str) -> tuple[str, dict | None]:
+        """The buttons (and the lean goal's line) that go under a check-in.
+        With a body scan, the evening rows score the day and the morning
+        brief carries a one-tap weigh-in, so they're sent even when the
+        check-in itself has nothing to say."""
+        lean = await asyncio.to_thread(self._lean)
+        if ci.buttons == "daily-log":
+            if lean is None:
+                return text, (board.log_keyboard(await self._log_values()) if text else None)
+            line = await asyncio.to_thread(lean.summary)
+            return _join(text, line), await asyncio.to_thread(leaning.day_keyboard, lean)
+        if ci.buttons == "weigh-in" and lean is not None:
+            line = await asyncio.to_thread(lean.morning)
+            sunday = self.clock.today().weekday() == 6
+            return _join(text, line), await asyncio.to_thread(leaning.morning_keyboard, lean, sunday)
+        return text, None
+
+    async def _on_lean_button(self, q: dict, message: dict, chat_id: int, rest: str) -> None:
+        """A tap on the evening rows or the morning weigh-in: log it, then
+        refresh the score line and the ticks in the same message."""
+        lean = self._lean()
+        key, _, val = rest.partition(":")
+        if key in ("wo", "xo"):
+            await self.tg.answer_callback(q["id"])
+            weight = key == "wo"
+            await self._ask_input(chat_id, {"kind": "lean_weight" if weight else "lean_waist"},
+                                  "Weight this morning, in kg?" if weight else "Waist at the navel, relaxed, in cm?",
+                                  "e.g. 86.4" if weight else "e.g. 91.5")
+            return
+        value = float(val)
+        if key == "w":
+            await asyncio.to_thread(lean.log_weight, value)
+        elif key == "x":
+            await asyncio.to_thread(lean.log_waist, value)
+        elif key in leaning.ROWS:
+            await asyncio.to_thread(lean.set, key, value)
+        else:
+            await self.tg.answer_callback(q["id"])
+            return
+        label = leaning.tap_label(key, value)
+        await asyncio.to_thread(self.store.log_message, "in", "button", label, lean._area(key))
+        await self.tg.answer_callback(q["id"], f"{label} ✓")
+        old = message.get("text") or ""
+        base = "" if old.startswith("🎯") else old.split("\n\n🎯")[0]
+        if key in ("w", "x"):
+            buttons = [b.get("callback_data", "") for row in (message.get("reply_markup") or {}).get("inline_keyboard", [])
+                       for b in row]
+            waist = any(d.startswith("ln:x") for d in buttons)
+            line = await asyncio.to_thread(lean.morning)
+            keyboard = await asyncio.to_thread(leaning.morning_keyboard, lean, waist)
+        else:
+            line = await asyncio.to_thread(lean.summary)
+            keyboard = await asyncio.to_thread(leaning.day_keyboard, lean)
+        await self.tg.edit_text(chat_id, message["message_id"], _join(base, line), keyboard)
 
     def checkin_by_key(self, key: str) -> CheckIn | None:
         return next((c for c in self.checkins if c.key == key), None)
