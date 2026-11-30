@@ -15,6 +15,7 @@ outside life.db so they never reach the iCloud backups).
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -152,7 +153,10 @@ PROTEIN_DEFAULT_G = {"performance": 160, "lean_bulk": 150, "cut": 170}
 BASE_KCAL_DEFAULT = {"performance": 2800, "lean_bulk": 2600, "cut": 2000}
 
 
-def base_calories(goal: str, weight_kg: float | None) -> int:
+def base_calories(goal: str, weight_kg: float | None, bmr: float | None = None) -> int:
+    if bmr:  # measured (a body scan): rest-day needs = BMR x 1.4, a cut 500 under
+        need = bmr * 1.4
+        return int(round((need - 500 if goal == "cut" else need + 250 if goal == "lean_bulk" else need) / 10) * 10)
     if weight_kg and weight_kg > 0:
         bmr_ref = 10 * 70 + 6.25 * 175 - 5 * 28 + 5  # 70 kg, 175 cm, 28 y reference athlete
         tdee = round(weight_kg / 70 * bmr_ref * 1.55)
@@ -160,14 +164,18 @@ def base_calories(goal: str, weight_kg: float | None) -> int:
     return BASE_KCAL_DEFAULT.get(goal, 2500)
 
 
-def day_targets(goal: str, weight_kg: float | None, feature: dict | None, adjust: int = 0) -> dict:
-    """adjust: the coach's calorie adjustment from his bodyweight trend."""
+def day_targets(goal: str, weight_kg: float | None, feature: dict | None, adjust: int = 0,
+                bmr: float | None = None, ffm: float | None = None) -> dict:
+    """adjust: the coach's calorie adjustment from his bodyweight trend.
+    bmr and ffm (lean mass) come from a body scan when there is one."""
     adj = adjust
     if feature and feature.get("minutes"):
         adj += 500 if feature["intensity"] >= 7 else 300 if feature["intensity"] >= 4 else 0
         adj += 200 if feature.get("long_run") else 0
-    kcal = base_calories(goal, weight_kg) + adj
-    if weight_kg and weight_kg > 0:
+    kcal = base_calories(goal, weight_kg, bmr) + adj
+    if ffm:  # per kg of lean mass: 2.6 g on a cut holds the muscle (Helms et al.), 2.2 g otherwise
+        protein = int(5 * math.ceil(ffm * (2.6 if goal == "cut" else 2.2) / 5))
+    elif weight_kg and weight_kg > 0:
         protein = round(min(weight_kg * 2.2, max(weight_kg * 1.6, weight_kg * PROTEIN_RATIO.get(goal, 1.8))))
     else:
         protein = PROTEIN_DEFAULT_G.get(goal, 150)
@@ -376,9 +384,12 @@ class Strava:
         if self.connected():
             today_feature = day_features(self.activities(int(time.time()) - 86400)).get(
                 self.clock.today().isoformat())
-        rest = day_targets(goal, weight_kg, None, adjust)
-        moderate = day_targets(goal, weight_kg, {"minutes": 45, "intensity": 5}, adjust)
-        hard = day_targets(goal, weight_kg, {"minutes": 60, "intensity": 7}, adjust)
+        scans = sorted(self.store.get_setting("body_scans") or [], key=lambda s: s["date"])
+        scan = scans[-1] if scans else {}
+        bmr, ffm = scan.get("bmr"), scan.get("ffm_kg")
+        rest = day_targets(goal, weight_kg, None, adjust, bmr, ffm)
+        moderate = day_targets(goal, weight_kg, {"minutes": 45, "intensity": 5}, adjust, bmr, ffm)
+        hard = day_targets(goal, weight_kg, {"minutes": 60, "intensity": 7}, adjust, bmr, ffm)
         lines = [f"Goal {goal}, " + (f"weight {weight_kg:g} kg ({source})" if weight_kg
                                      else "no weight logged, so reference values (log a weight for better ones)")
                  + (f", calories {adjust:+d}/day from the coach's weight-trend check." if adjust else "."),
@@ -387,10 +398,11 @@ class Strava:
                  f"Hard session (intensity 7+): {_targets_line(hard)}",
                  "Long run (over 75 min or 15 km): +200 kcal on top, as carbs."]
         if today_feature:
-            t = day_targets(goal, weight_kg, today_feature, adjust)
+            t = day_targets(goal, weight_kg, today_feature, adjust, bmr, ffm)
             lines.append(f"Today ({today_feature['minutes']} min, intensity {today_feature['intensity']}/10): "
                          f"{_targets_line(t)}" + (f"; {t['timing']}" if t.get("timing") else ""))
-        lines.append("Estimates from a simple formula (MacroClaw's), not medical advice.")
+        lines.append(f"From his {scan['date']} body scan (BMR {bmr:g} kcal, lean mass {ffm:g} kg); estimates, not "
+                     "medical advice." if bmr and ffm else "Estimates from a simple formula (MacroClaw's), not medical advice.")
         return "\n".join(lines)
 
 

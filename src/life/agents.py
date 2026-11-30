@@ -29,6 +29,7 @@ from .areas import Area, ensure_project_folder, read_context, workspace_root
 from .clock import Clock
 from .coach import build_coach_tools
 from .index import build_index_tools
+from .lean import build_lean_tools
 from .sources import Source, build_source_tools
 from .store import LifeStore
 from .strava import build_strava_tools
@@ -104,6 +105,7 @@ class AreaAgents:
         self.sources = sources or []
         self.strava = None  # set by make_context; its tools (and the coach's) go to the Strava area's agent
         self.coach = None
+        self.lean = None  # set by make_context; its tools go with the coach's
         self.index = None  # set by make_context: find/map/map_note and the map with each task
         lcfg = cfg.get("life", {}) or {}
         self.owner = lcfg.get("owner", "the user")
@@ -143,6 +145,7 @@ class AreaAgents:
               if self.index else []),
             *(build_strava_tools(self.strava) if self.strava and self.strava.area == area.id else []),
             *(build_coach_tools(self.coach) if self.coach and self.coach.area == area.id else []),
+            *(build_lean_tools(self.lean) if self.lean and self.coach and self.coach.area == area.id else []),
             *shared,
         ]
 
