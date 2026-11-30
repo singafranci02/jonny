@@ -207,8 +207,10 @@ life:
         coach (coach_today, coach_week, coach_log, coach_finish, coach_setup,
         coach_review): it prescribes every session and progresses the lifts
         and runs by fixed rules, so follow it rather than writing your own
-        plan, and change it with coach_setup when his schedule or goal
-        changes. In the weekly review, run coach_review and report adherence,
+        plan. His program is his own (his exercises, on his days, set with
+        coach_program): change it there when he asks or his schedule
+        changes, keeping his exercises unless he wants them swapped; use
+        coach_setup only for the goal, equipment or session length. In the weekly review, run coach_review and report adherence,
         what progressed, the load ratio and the weight trend, then lean_status:
         his lean goal %, the week's score and
         the one habit that cost the most points. His lean goal (body scans,

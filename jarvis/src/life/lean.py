@@ -21,13 +21,23 @@ scan). A new scan re-anchors everything.
 Day %: protein 30, eating 30, training 20, sleep 10, salt and alcohol 10
 (the face holds water from both), scored over the rows answered.
 
+Physique %: the bar he sees. Lean (the goal % above) 50%, Strength 30%
+(his chest and arm lifts' estimated 1-rep max against +10% from where he
+started: lifts that climb on a cut mean muscle kept and built), Engine 20%
+(his longest run of the last 3 weeks against the target, 75 min). Parts
+without data yet are left out of the average.
+
+Usual meals: his routine (e.g. the weekday breakfast) is counted on its
+days without him logging it; logging a meal for that slot replaces it.
+
 Deterministic, no model calls. Data: settings body_scans and lean_goal;
 logs weight, waist_cm, protein_g and kcal (meals), lean_protein,
-lean_eating, trained, sleep_hours, lean_clean.
+lean_eating, trained, sleep_hours, lean_clean; settings usual_meals.
 """
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import date, datetime, timedelta
 
@@ -40,6 +50,13 @@ FAT_SHARE_LOSS = 0.85  # of weight lost on a high-protein, lifting cut
 FAT_SHARE_GAIN = 0.6
 PLANNED_FAT_KG_WEEK = 0.45  # what a 500 kcal/day deficit gives
 RESCAN_WEEKS = 8
+STRENGTH_GAIN = 0.10  # the Strength bar's goal: +10% on his chest and arm lifts
+ENGINE_MIN = 75  # the Engine bar's goal: a 75-minute easy run
+PARTS = {"lean": ("Lean", 0.5), "strength": ("Strength", 0.3), "engine": ("Engine", 0.2)}
+KEY_LIFTS = {"bench", "db_bench", "incline_db", "dip", "landmine", "fly", "curl", "db_curl", "hammer", "cable_curl",
+             "pushdown", "oh_ext", "oh_cable_ext"}  # chest and arms
+SLOTS = ("breakfast", "lunch", "dinner", "snack")
+DAYSETS = {"weekdays": range(0, 5), "weekends": range(5, 7), "daily": range(0, 7)}
 TRAIN_DAY = {"minutes": 45, "intensity": 5}  # +300 kcal in day_targets
 HARD_DAY = {"minutes": 60, "intensity": 7}  # +500 kcal
 
@@ -64,6 +81,11 @@ SCAN_FIELDS = ("weight_kg", "body_fat_pct", "fat_kg", "ffm_kg", "smm_kg", "bmr",
 SCAN_RANGES = {"weight_kg": (30, 300), "body_fat_pct": (2, 60), "fat_kg": (1, 150), "ffm_kg": (20, 150),
                "smm_kg": (10, 90), "bmr": (800, 4000), "visceral": (1, 30), "waist_cm": (40, 200),
                "height_cm": (120, 230), "trunk_fat_pct": (20, 500), "limb_fat_pct": (20, 500)}
+
+
+def bar(pct: float | None, width: int = 10) -> str:
+    n = 0 if pct is None else max(0, min(width, round(pct / 100 * width)))
+    return "▓" * n + "░" * (width - n)
 
 
 def _r5(x: float) -> int:
@@ -226,6 +248,94 @@ class Lean:
         week = slope * 7
         return round(-week * (FAT_SHARE_LOSS if week < 0 else FAT_SHARE_GAIN), 2)
 
+    # ---------------------------------------------------------------- usual meals
+
+    def usual_meals(self) -> list[dict]:
+        return self.store.get_setting("usual_meals") or []
+
+    def save_usual(self, name: str, protein_g: float, kcal: float, slot: str = "snack", days: str = "daily",
+                   assume: bool = False) -> dict:
+        """A meal he has often. assume: count it on its days without him
+        logging it (his routine), unless he logs another meal for that slot."""
+        name = " ".join(str(name).split())[:80]
+        if not name or slot not in SLOTS or days not in DAYSETS:
+            raise ValueError(f"needs a name, slot one of {', '.join(SLOTS)}, days one of {', '.join(DAYSETS)}")
+        if not 0 <= protein_g <= 300 or not 0 <= kcal <= 4000:
+            raise ValueError("protein 0-300 g and kcal 0-4000")
+        meal = {"name": name, "protein_g": round(float(protein_g)), "kcal": round(float(kcal)), "slot": slot,
+                "days": days, "assume": bool(assume)}
+        meals = [m for m in self.usual_meals() if m["name"].lower() != name.lower()] + [meal]
+        self.store.set_setting("usual_meals", meals)
+        return meal
+
+    def forget_usual(self, name: str) -> bool:
+        meals = self.usual_meals()
+        keep = [m for m in meals if m["name"].lower() != str(name).strip().lower()]
+        self.store.set_setting("usual_meals", keep)
+        return len(keep) < len(meals)
+
+    def assumed_meals(self, day: date, logs: dict) -> list[dict]:
+        """His routine meals for the day that he hasn't replaced by logging that slot."""
+        logged = {(r.get("note") or "")[1:].split("]")[0] for r in logs.get("protein_g", [])
+                  if (r.get("note") or "").startswith("[")}
+        return [m for m in self.usual_meals() if m.get("assume") and day.weekday() in DAYSETS[m["days"]]
+                and m["slot"] not in logged]
+
+    # ---------------------------------------------------------------- physique
+
+    def strength(self) -> dict | None:
+        """His chest and arm lifts: the average change in estimated 1-rep
+        max (Epley) from the first logged session to the latest one that
+        wasn't missed, against STRENGTH_GAIN."""
+        if self.coach is None:
+            return None
+        with self.store._db() as c:
+            rows = c.execute("select exercise, history from coach_lifts").fetchall()
+        gains = []
+        for r in rows:
+            if r["exercise"] not in KEY_LIFTS:
+                continue
+            hist = [h for h in json.loads(r["history"] or "[]") if h.get("load") and h.get("outcome") != "missed"]
+            if len(hist) >= 2:
+                e1 = [h["load"] * (1 + h["reps"] / 30) for h in (hist[0], hist[-1])]
+                gains.append(e1[1] / e1[0] - 1)
+        if not gains:
+            return None
+        gain = sum(gains) / len(gains)
+        return {"pct": max(0, min(100, round(gain / STRENGTH_GAIN * 100))), "gain": round(gain * 100, 1),
+                "lifts": len(gains)}
+
+    def engine(self) -> dict | None:
+        """His longest run of the last 3 weeks (Strava, or a coach run he
+        ticked off) against the target minutes."""
+        longest = 0.0
+        if self.coach is not None:
+            longest = max([m for _, m in self.coach.run_minutes_by_day(21)] or [0])
+            if self.coach.profile():
+                today = self.clock.today()
+                for s in self.coach.sessions(today - timedelta(days=21), today):
+                    if s["kind"] == "run" and s["status"] == "done":
+                        longest = max(longest, (s["results"] or {}).get("strava_minutes") or s["minutes"] or 0)
+        if not longest:
+            return None
+        target = int((self.store.get_setting("lean_goal") or {}).get("engine_min") or ENGINE_MIN)
+        return {"pct": min(100, round(longest / target * 100)), "longest": round(longest), "target": target}
+
+    def physique(self) -> dict | None:
+        """The bar: lean, strength and engine weighted 50/30/20 over the parts with data."""
+        p = self.progress()
+        if p is None:
+            return None
+        parts = {"lean": p["pct"]}
+        st, en = self.strength(), self.engine()
+        if st:
+            parts["strength"] = st["pct"]
+        if en:
+            parts["engine"] = en["pct"]
+        w = sum(PARTS[k][1] for k in parts)
+        return {"pct": round(sum(PARTS[k][1] * v for k, v in parts.items()) / w), "parts": parts,
+                "progress": p, "strength": st, "engine": en}
+
     # ---------------------------------------------------------------- targets
 
     def day_kind(self, day: date | None = None) -> str:
@@ -235,7 +345,7 @@ class Lean:
         if c is None or not c.profile():
             return "rest"
         kinds = [s for s in c.sessions(day, day) if s["status"] != "skipped"]
-        if any(s["kind"] == "run" and s["template"] in ("intervals", "long") for s in kinds):
+        if any(s["kind"] == "run" and s["template"] == "long" for s in kinds):
             return "hard"
         return "train" if kinds else "rest"
 
@@ -271,6 +381,9 @@ class Lean:
 
         protein = sum(r["value"] or 0 for r in logs.get("protein_g", []))
         kcal = sum(r["value"] or 0 for r in logs.get("kcal", []))
+        assumed = self.assumed_meals(day, logs) if (protein or kcal) else []  # alone they'd always read "low"
+        protein += sum(m["protein_g"] for m in assumed)
+        kcal += sum(m["kcal"] for m in assumed)
         vals = {k: tapped(k) for k in ROWS}
         auto = set()
         t = self.targets(self.day_kind(day)) if (protein or kcal) else None
@@ -282,7 +395,8 @@ class Lean:
             vals["e"], auto = (0 if r < 0.85 else 1 if r <= 1.1 else 2 if r <= 1.3 else 3), auto | {"e"}
         if vals["t"] is None and (logs.get("workout") or self._coach_done(day)):
             vals["t"], auto = 1, auto | {"t"}
-        return {"values": vals, "protein_g": round(protein), "kcal": round(kcal), "auto": auto}
+        return {"values": vals, "protein_g": round(protein), "kcal": round(kcal), "auto": auto,
+                "assumed": [m["name"] for m in assumed]}
 
     def _coach_done(self, day: date) -> bool:
         c = self.coach
@@ -356,10 +470,12 @@ class Lean:
         self.store.set_today_log(self._area("waist"), "waist_cm", round(cm, 1), "cm")
 
     def log_meal(self, description: str, protein_g: float, kcal: float, carbs_g: float | None = None,
-                 fat_g: float | None = None) -> str:
+                 fat_g: float | None = None, slot: str | None = None) -> str:
         if not 0 <= protein_g <= 400 or not 0 <= kcal <= 6000:
             raise ValueError("protein 0-400 g and kcal 0-6000 per meal")
         note = (description or "meal").strip()[:200]
+        if slot in SLOTS:
+            note = f"[{slot}] {note}"
         extra = ", ".join(f"{n} {v:g} g" for n, v in (("carbs", carbs_g), ("fat", fat_g)) if v is not None)
         if extra:
             note += f" ({extra})"
@@ -368,10 +484,12 @@ class Lean:
         self.store.add_log(area, "kcal", round(kcal), "kcal", note)
         dv = self.day_values(self.clock.today())
         t = self.targets()
+        usual = f" (plus your usual {', '.join(dv['assumed'])})" if dv["assumed"] else ""
         if not t:
-            return f"Logged ~{protein_g:.0f} g protein, ~{kcal:.0f} kcal. Today: {dv['protein_g']} g, {dv['kcal']:,} kcal."
+            return (f"Logged ~{protein_g:.0f} g protein, ~{kcal:.0f} kcal. Today: {dv['protein_g']} g, "
+                    f"{dv['kcal']:,} kcal{usual}.")
         return (f"Logged ~{protein_g:.0f} g protein, ~{kcal:.0f} kcal. Today {dv['protein_g']}/{t['protein_g']} g "
-                f"protein, {dv['kcal']:,}/{t['kcal']:,} kcal.")
+                f"protein, {dv['kcal']:,}/{t['kcal']:,} kcal{usual}.")
 
     # ---------------------------------------------------------------- words
 
@@ -400,11 +518,13 @@ class Lean:
         p = self.progress()
         if p is None:
             return ""
-        sc = self.score(day)
-        line = f"🎯 Lean goal {p['pct']}%" + (f" · today {sc['pct']}%" if sc["pct"] is not None else "")
+        sc, ph = self.score(day), self.physique()
+        line = f"🎯 Physique {bar(ph['pct'])} {ph['pct']}%" + (f" · today {sc['pct']}%" if sc["pct"] is not None else "")
         t = self.targets()
         if (sc["protein_g"] or sc["kcal"]) and t:
-            line += f"\nMeals logged: {sc['protein_g']}/{t['protein_g']} g protein · {sc['kcal']:,}/{t['kcal']:,} kcal"
+            usual = " (incl. usual " + ", ".join(sc["assumed"]) + ")" if sc["assumed"] else ""
+            line += (f"\nMeals: {sc['protein_g']}/{t['protein_g']} g protein · {sc['kcal']:,}/{t['kcal']:,} kcal"
+                     + usual)
         return line
 
     def morning(self) -> str:
@@ -413,8 +533,10 @@ class Lean:
             return ""
         today = self.store.today_value(self._area("weight"), "weight")
         kind = {"rest": "rest day", "train": "training day", "hard": "hard day"}[t["kind"]]
-        head = f"⚖ {today:g} kg · " if today else ""
-        return (f"🎯 {head}lean goal {p['pct']}% · {kind}: {t['kcal']:,} kcal, {t['protein_g']} g protein")
+        ph = self.physique()
+        head = f" · ⚖ {today:g} kg" if today else ""
+        return (f"🎯 Physique {bar(ph['pct'])} {ph['pct']}%{head}\n{kind.capitalize()}: {t['kcal']:,} kcal, "
+                f"{t['protein_g']} g protein")
 
     def status(self) -> str:
         p = self.progress()
@@ -422,9 +544,20 @@ class Lean:
             return ("No body scan yet. Send a body composition scan (InBody, DEXA, smart scale) as a photo or "
                     "PDF, or give its numbers, and body_scan_add records it.")
         a, start = p["scan"], p["start"]
-        lines = [f"Lean goal: {p['pct']}% of the way. Target {p['target_bf']:g}% body fat, about "
-                 f"{p['target_weight']:g} kg if he keeps his {a['ffm_kg']:g} kg of lean mass "
-                 f"({start['fat_kg']:g} kg of fat at the start, {p['target_fat']:g} kg at the goal)."]
+        ph = self.physique()
+        lines = [f"Physique {bar(ph['pct'])} {ph['pct']}% (lean 50%, strength 30%, engine 20%, over the parts "
+                 "with data):"]
+        st, en = ph["strength"], ph["engine"]
+        lines.append(f"- Lean {bar(p['pct'])} {p['pct']}%: body fat toward the target (below).")
+        lines.append(f"- Strength {bar(st['pct'])} {st['pct']}%: chest and arm lifts {st['gain']:+g}% on estimated "
+                     f"1-rep max across {st['lifts']} lifts, aiming for +{STRENGTH_GAIN:.0%}." if st else
+                     "- Strength: no data yet; it starts once he logs his chest and arm lifts in 🏋 Train.")
+        lines.append(f"- Engine {bar(en['pct'])} {en['pct']}%: longest run in 3 weeks {en['longest']} min, aiming "
+                     f"for {en['target']} min." if en else
+                     "- Engine: no runs logged in the last 3 weeks (Strava, or ticking runs off in 🏋 Train).")
+        lines.append(f"Lean goal: {p['pct']}% of the way. Target {p['target_bf']:g}% body fat, about "
+                     f"{p['target_weight']:g} kg if he keeps his {a['ffm_kg']:g} kg of lean mass "
+                     f"({start['fat_kg']:g} kg of fat at the start, {p['target_fat']:g} kg at the goal).")
         lines.append(f"Now: about {p['bf']:g}% body fat, {p['fat_kg']:g} kg of fat, {p['remaining']:g} kg to go"
                      + (f" (from {', '.join(p['sources'])} since the scan)." if p["sources"]
                         else " (no weigh-ins since the scan, so this is the scan itself)."))
@@ -452,6 +585,15 @@ class Lean:
         if wk["pct"] is not None:
             lines.append(f"Last 7 days {wk['pct']}% over {wk['days']} day{'s' if wk['days'] != 1 else ''} logged"
                          + (f"; the most points lost on {ROWS[wk['weakest']][0].lower()}." if wk["weakest"] else "."))
+        meals = self.usual_meals()
+        if meals:
+            lines.append("Usual meals: " + "; ".join(
+                f"{m['name']} ({m['slot']}, {m['days']}{', counted automatically' if m.get('assume') else ''}: "
+                f"~{m['protein_g']} g protein, ~{m['kcal']} kcal)" for m in meals) + ".")
+            low = [m for m in meals if m.get("assume") and m["slot"] == "breakfast" and m["protein_g"] < 25]
+            if low:
+                lines.append(f"Easiest protein win: his usual breakfast gives ~{low[0]['protein_g']} g. Something "
+                             "ready-made with it (a high-protein yoghurt or protein milk, 20-30 g) costs no extra time.")
         rest, train, hard = (self.targets(k) for k in ("rest", "train", "hard"))
         lines.append(f"Targets: rest day {rest['kcal']:,} kcal, training day {train['kcal']:,}, hard day "
                      f"{hard['kcal']:,}; protein {rest['protein_g']} g every day (from the scan's BMR "
@@ -549,9 +691,25 @@ def build_lean_tools(lean: Lean | None) -> list[Tool]:
     def status(**_):
         return lean.status()
 
-    def meal(description="", protein_g=0, kcal=0, carbs_g=None, fat_g=None, **_):
+    def meal(description="", protein_g=None, kcal=None, carbs_g=None, fat_g=None, slot=None, usual=None, **_):
+        if usual:
+            m = next((m for m in lean.usual_meals() if m["name"].lower() == str(usual).strip().lower()), None)
+            if m is None:
+                names = ", ".join(m["name"] for m in lean.usual_meals()) or "none saved"
+                return f"No usual meal called '{usual}' (saved: {names})."
+            return lean.log_meal(m["name"], m["protein_g"], m["kcal"], slot=slot or m["slot"])
+        if protein_g is None or kcal is None:
+            return "Give protein_g and kcal (your estimate), or the name of a usual meal."
         return lean.log_meal(str(description or ""), float(protein_g), float(kcal),
-                             None if carbs_g is None else float(carbs_g), None if fat_g is None else float(fat_g))
+                             None if carbs_g is None else float(carbs_g), None if fat_g is None else float(fat_g),
+                             slot=slot)
+
+    def usual(name="", protein_g=None, kcal=None, slot="snack", days="daily", assume=False, forget=False, **_):
+        if forget:
+            return f"Forgot '{name}'." if lean.forget_usual(name) else f"No usual meal called '{name}'."
+        m = lean.save_usual(name, float(protein_g or 0), float(kcal or 0), slot, days, bool(assume))
+        return (f"Saved usual {m['slot']}: {m['name']} (~{m['protein_g']} g protein, ~{m['kcal']} kcal, {m['days']}"
+                + (", counted automatically on those days" if m["assume"] else "") + ").")
 
     def scan(date="", source="", **fields):
         fields = {k: fields.get(k) for k in SCAN_FIELDS}
@@ -569,11 +727,11 @@ def build_lean_tools(lean: Lean | None) -> list[Tool]:
     num = {"type": "number"}
     return [
         Tool(name="lean_status",
-             description=("His lean goal: % of the way to his target body fat (from his body scans, weigh-ins and "
-                          "waist), the pace and expected date, today's and this week's score for eating and "
-                          "training, his calorie and protein targets, his body type and when to rescan. Use for "
-                          "any question about getting leaner, losing fat or face fat, his body composition or "
-                          "how he's tracking."),
+             description=("His physique progress: the Physique bar (lean, strength, engine), % of the way to his "
+                          "target body fat (from his body scans, weigh-ins and waist), the pace and expected date, "
+                          "today's and this week's score for eating and training, his calorie and protein targets, "
+                          "his usual meals, his body type and when to rescan. Use for any question about getting "
+                          "leaner, losing fat or face fat, his body composition, his physique or how he's tracking."),
              parameters={"type": "object", "properties": {}}, func=status, timeout=20),
         Tool(name="meal_log",
              description=("Log food he ate, with your best estimate of its protein and calories (from his words, a "
@@ -581,9 +739,24 @@ def build_lean_tools(lean: Lean | None) -> list[Tool]:
                           "amount is impossible to guess. Returns today's running totals against his targets."),
              parameters={"type": "object", "properties": {
                  "description": {"type": "string", "description": "what he ate, short (e.g. '200 g chicken, rice, salad')"},
-                 "protein_g": num, "kcal": num, "carbs_g": num, "fat_g": num},
-                 "required": ["description", "protein_g", "kcal"]},
+                 "protein_g": num, "kcal": num, "carbs_g": num, "fat_g": num,
+                 "slot": {"type": "string", "enum": list(SLOTS),
+                          "description": "which meal; logging his breakfast replaces the usual one for today"},
+                 "usual": {"type": "string", "description": "name of a saved usual meal, instead of the numbers"}},
+                 "required": []},
              func=meal, timeout=20),
+        Tool(name="usual_meal",
+             description=("Save a meal he has regularly (his routine), so he never has to log it: name, protein "
+                          "and calories (your estimate), slot, which days, and assume=true when he has it on those "
+                          "days by default (then it's counted automatically unless he logs another meal for that "
+                          "slot). forget=true removes one. Use when he describes what he usually eats."),
+             parameters={"type": "object", "properties": {
+                 "name": {"type": "string"}, "protein_g": num, "kcal": num,
+                 "slot": {"type": "string", "enum": list(SLOTS)},
+                 "days": {"type": "string", "enum": list(DAYSETS)},
+                 "assume": {"type": "boolean"}, "forget": {"type": "boolean"}},
+                 "required": ["name"]},
+             func=usual, timeout=20),
         Tool(name="body_scan_add",
              description=("Record a body composition scan (InBody, DEXA, Evolt, smart scale) from a report he "
                           "sent or numbers he gave: date and every value it shows. It re-anchors the lean goal. "

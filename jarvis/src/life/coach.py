@@ -62,10 +62,15 @@ LIB = {e.key: e for e in [
     _ex("incline_db", "Incline dumbbell press", 8, 12, 2, "Incline DB"),
     _ex("decline_pushup", "Feet-up push-up", 8, 15, None, "Feet-up PU"),
     _ex("ohp", "Overhead press", 6, 10, 2.5, "OHP"),
+    _ex("landmine", "Landmine press", 8, 12, 2.5, "Landmine"),
+    _ex("dip", "Dip (add weight past 12 reps)", 6, 12, 2.5, "Dips"),
+    _ex("fly", "Cable chest fly", 10, 15, 2.5, "Fly"),
     _ex("db_ohp", "Dumbbell shoulder press", 8, 12, 2, "DB press"),
     _ex("pike_pushup", "Pike push-up", 6, 12, None, "Pike PU"),
     _ex("row", "Barbell row", 6, 10, 2.5, "Row"),
-    _ex("db_row", "One-arm dumbbell row", 8, 12, 2, "DB row"),
+    _ex("db_row", "One-arm dumbbell row (3-point)", 8, 12, 2, "DB row"),
+    _ex("cs_row", "Incline dumbbell row (chest-supported)", 8, 12, 2, "Incline row"),
+    _ex("straight_arm", "Straight-arm cable pulldown", 12, 15, 2.5, "Straight arm"),
     _ex("inverted_row", "Inverted row", 8, 15, None, "Inv. row"),
     _ex("pulldown", "Lat pulldown", 8, 12, 2.5, "Pulldown"),
     _ex("pullup", "Pull-up", 5, 10, None, "Pull-up"),
@@ -76,6 +81,9 @@ LIB = {e.key: e for e in [
     _ex("db_rdl", "Dumbbell Romanian deadlift", 8, 12, 2, "DB RDL"),
     _ex("sl_rdl", "Single-leg Romanian deadlift", 10, 15, None, "SL RDL"),
     _ex("deadlift", "Trap-bar deadlift", 4, 6, 5, "Deadlift"),
+    _ex("bb_deadlift", "Deadlift (barbell)", 3, 6, 5, "Deadlift"),
+    _ex("box_jump", "Box jump", 5, 5, None, "Box jump"),
+    _ex("copenhagen", "Copenhagen plank", 20, 40, None, "Copenhagen"),
     _ex("hip_thrust", "Hip thrust", 8, 15, None, "Hip thrust"),
     _ex("split_squat", "Bulgarian split squat", 8, 12, 2, "Split squat"),
     _ex("bw_split_squat", "Bulgarian split squat (bodyweight)", 10, 20, None, "Split squat"),
@@ -93,12 +101,25 @@ LIB = {e.key: e for e in [
     _ex("prone_y", "Prone Y-raise", 12, 20, None, "Y-raise"),
     _ex("curl", "EZ-bar curl", 8, 12, 2.5, "Curl"),
     _ex("db_curl", "Dumbbell curl", 10, 15, 1, "Curl"),
+    _ex("hammer", "Hammer curl (dumbbell)", 8, 12, 2.5, "Hammer"),
+    _ex("cable_curl", "Cable curl", 10, 15, 2.5, "Cable curl"),
     _ex("pushdown", "Triceps pushdown", 10, 15, 2.5, "Pushdown"),
     _ex("oh_ext", "Overhead dumbbell extension", 10, 15, 1, "OH ext"),
+    _ex("oh_cable_ext", "Overhead cable triceps extension", 10, 15, 2.5, "OH ext"),
+    _ex("front_raise", "Front raise", 10, 15, 2.5, "Front raise"),
     _ex("bench_dip", "Bench dip", 10, 20, None, "Dip"),
     _ex("leg_raise", "Hanging leg raise", 10, 15, None, "Leg raise"),
     _ex("rev_crunch", "Reverse crunch", 12, 20, None, "Rev crunch"),
+    _ex("cable_crunch", "Cable crunch", 10, 15, 2.5, "Crunch"),
 ]}
+# lower-body work: a day with any of these counts as a leg day when runs are placed
+LOWER = {"squat", "goblet", "rdl", "db_rdl", "sl_rdl", "deadlift", "bb_deadlift", "hip_thrust", "split_squat",
+         "bw_split_squat", "leg_press", "step_up", "bw_step_up", "leg_ext", "leg_curl", "nordic", "calf", "db_calf",
+         "sl_calf", "box_jump", "copenhagen"}
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+BODYWEIGHT_FIRST = {"dip"}  # bodyweight until the top of the range, then ⚖ a weight on
+CUES = {"box_jump": "explosive, step down, full rest between sets", "copenhagen": "seconds a side, hips high",
+        "nordic": "lower as slowly as you can"}
 
 EQUIPMENT = ("gym", "dumbbells", "bodyweight")
 # movement slot -> exercise for gym / dumbbells / bodyweight (None: left out)
@@ -169,6 +190,29 @@ DEFAULT_RUN_BASE = {"new": 60, "mid": 90, "adv": 120}  # weekly minutes when Str
 OUTCOMES = {"h": "hit", "e": "easy", "m": "missed"}
 MARK = {"hit": "✓", "easy": "⤴", "missed": "↓"}
 RUN_SPORTS = ("Run", "Trail run", "Treadmill run")
+
+
+def exercise_key(name: str) -> str:
+    """A library key from a key or a name ("hammer curl", "Bench press")."""
+    n = " ".join(name.strip().lower().replace("-", " ").split())
+    if n.replace(" ", "_") in LIB:
+        return n.replace(" ", "_")
+    names = {k: " ".join(e.name.lower().replace("-", " ").split()) for k, e in LIB.items()}
+    for test in (lambda v: v == n, lambda v: v.split(" (")[0] == n, lambda v: v.startswith(n), lambda v: n in v):
+        hits = [k for k, v in names.items() if test(v)]
+        if len(hits) == 1:
+            return hits[0]
+    raise ValueError(f"unknown exercise '{name}'; use one of: {', '.join(sorted(LIB))}")
+
+
+def _weekday(x) -> int:
+    if isinstance(x, int) or str(x).isdigit():
+        d = int(x)
+    else:
+        d = WEEKDAYS.index(str(x).strip().lower()[:3]) if str(x).strip().lower()[:3] in WEEKDAYS else -1
+    if not 0 <= d <= 6:
+        raise ValueError(f"weekday '{x}': use mon..sun or 0-6")
+    return d
 
 
 def monday(d: date) -> date:
@@ -251,12 +295,95 @@ create table if not exists coach_lifts (
             "start": old["start"] if same_block else monday(today).isoformat(),
             "first_day": old.get("first_day", today.isoformat()) if same_block else today.isoformat(),
             "run_bases": old.get("run_bases", {}) if same_block else {},
+            # his own program and days, kept while the number of days still fits
+            "program": old.get("program") if len(old.get("program") or []) == lift_days else None,
+            "lift_weekdays": old.get("lift_weekdays") if len(old.get("lift_weekdays") or []) == lift_days else None,
+            "run_kinds": old.get("run_kinds") if len(old.get("run_kinds") or []) == run_days else None,
         }
         self._save_profile(p)
         with self.store._db() as c:  # future plans follow the new profile
             c.execute("delete from coach_sessions where status = 'planned' and day >= ?", (today.isoformat(),))
         self.plan_week(monday(today))
         return self.overview()
+
+    def set_program(self, days: list, lift_weekdays: list | None = None, run_kinds: list | None = None) -> str:
+        """His own program instead of a built-in split: days of exercises
+        (library keys or names) with sets, on the weekdays he lifts, and
+        optionally which runs (easy / intervals / long). Progression,
+        blocks and readiness work as for any program."""
+        p = self.profile()
+        if not p:
+            raise ValueError("set up the basics first (coach_setup), then the program")
+        prog = []
+        for i, d in enumerate(days or []):
+            items = []
+            for e in d.get("exercises") or []:
+                name, sets = (e.get("exercise"), e.get("sets", 3)) if isinstance(e, dict) else (e[0], e[1])
+                key = exercise_key(str(name))
+                if key not in [k for k, _ in items]:
+                    items.append([key, max(1, min(6, int(sets or 3)))])
+            if not items:
+                raise ValueError(f"day {i + 1} has no exercises")
+            lower = d.get("lower")
+            prog.append({"title": " ".join(str(d.get("title") or f"Day {i + 1}").split())[:40],
+                         "lower": any(k in LOWER for k, _ in items) if lower is None else bool(lower),
+                         "exercises": items, "note": " ".join(str(d.get("note") or "").split())[:240]})
+        if not 1 <= len(prog) <= 6:
+            raise ValueError("a program has 1-6 lifting days")
+        wd = None
+        if lift_weekdays:
+            wd = sorted({_weekday(x) for x in lift_weekdays})
+            if len(wd) != len(prog):
+                raise ValueError(f"{len(prog)} lifting days need {len(prog)} different weekdays")
+        kinds = None
+        if run_kinds is not None:
+            kinds = [str(k).strip().lower() for k in run_kinds]
+            if len(kinds) > 4 or any(k not in RUN_TITLE for k in kinds):
+                raise ValueError("run_kinds: up to 4 of easy, intervals, long")
+        p.update(program=prog, lift_days=len(prog), lift_weekdays=wd)
+        if kinds is not None:
+            p.update(run_kinds=kinds or None, run_days=len(kinds))
+        self._save_profile(p)
+        today = self.clock.today()
+        with self.store._db() as c:  # future plans follow the new program
+            c.execute("delete from coach_sessions where status = 'planned' and day >= ?", (today.isoformat(),))
+        self.plan_week(monday(today))
+        return self.overview()
+
+    def split(self) -> list[str]:
+        """The week's lifting templates: his own days (c0, c1...) or a built-in split."""
+        p = self.profile() or {}
+        if p.get("program"):
+            return [f"c{i}" for i in range(len(p["program"]))]
+        return SPLITS.get(p.get("lift_days", 0), [])
+
+    def lift_weekdays(self) -> list[int]:
+        days, n = (self.profile() or {}).get("lift_weekdays"), len(self.split())
+        return list(days) if days and len(days) == n else LIFT_DAYS[n]
+
+    def run_kinds(self) -> list[str]:
+        p = self.profile() or {}
+        return p.get("run_kinds") or RUN_KINDS[p.get("run_days", 0)]
+
+    def tpl(self, name: str) -> tuple[str, bool, list, bool]:
+        """(title, leg day?, [(slot or exercise, sets)], his own?) for a template."""
+        if name.startswith("c") and name[1:].isdigit():
+            prog = (self.profile() or {}).get("program") or []
+            i = int(name[1:])
+            if i < len(prog):
+                d = prog[i]
+                return d["title"], bool(d.get("lower")), [(k, int(n)) for k, n in d["exercises"]], True
+            return f"Day {i + 1}", False, [], True
+        t = TEMPLATES[name]
+        return t[0], t[1], t[2], False
+
+    def day_note(self, name: str) -> str:
+        """The note on one of his own days (supersets, what to keep when short on time)."""
+        if name.startswith("c") and name[1:].isdigit():
+            prog = (self.profile() or {}).get("program") or []
+            i = int(name[1:])
+            return (prog[i].get("note") or "") if i < len(prog) else ""
+        return ""
 
     def set_option(self, **fields) -> str:
         p = self.profile()
@@ -276,13 +403,14 @@ create table if not exists coach_lifts (
         p = self.profile()
         if not p:
             return "No program yet."
-        split = " / ".join(TEMPLATES[t][0] for t in SPLITS.get(p["lift_days"], []))
-        runs = ", ".join(RUN_TITLE[k] for k in RUN_KINDS[p["run_days"]])
+        split = " / ".join(self.tpl(t)[0] for t in self.split())
+        days = ", ".join(WEEKDAYS[d].title() for d in self.lift_weekdays())
+        runs = ", ".join(RUN_TITLE[k] for k in self.run_kinds())
         blk, wk = self.block_week(self.clock.today())
         lines = [
             f"Goal: {GOALS[p['goal']][0]} · {EXPERIENCE[p['experience']]} · {p['equipment']} · {p['minutes']} min sessions",
-            f"Lifting {p['lift_days']}×/week: {split or 'none'}",
-            f"Running {p['run_days']}×/week: {runs or 'none'} (weekly time from your Strava, +10%/week)",
+            f"Lifting {p['lift_days']}×/week{' (' + days + ')' if days else ''}: {split or 'none'}",
+            f"Running {len(self.run_kinds())}×/week: {runs or 'none'} (weekly time from your Strava, +10%/week)",
             f"Block {blk + 1}, week {wk + 1} of {BLOCK} ({WEEK_NAME[wk]}). Weeks 1-3 build, week 4 deloads.",
         ]
         return "\n".join(lines)
@@ -292,24 +420,24 @@ create table if not exists coach_lifts (
     def desired_week(self, mon: date) -> list[tuple[str, str, str, int | None]]:
         """(day, kind, template, minutes) the profile asks for in this week."""
         p = self.profile()
-        lift_days = LIFT_DAYS[p["lift_days"]]
-        templates = SPLITS.get(p["lift_days"], [])
+        lift_days = self.lift_weekdays()
+        templates = self.split()
         out = [((mon + timedelta(days=d)).isoformat(), "lift", t, p["minutes"]) for d, t in zip(lift_days, templates)]
-        kinds = RUN_KINDS[p["run_days"]]
+        kinds = self.run_kinds()
         if kinds:
             blk, wk = self.block_week(mon)
             weekly = self.run_base(blk) * RUN_FACTOR[wk]
-            for day, kind in zip(self._run_days(lift_days, templates, kinds), kinds):
+            for day, kind in zip(self._run_days(lift_days, [self.tpl(t)[1] for t in templates], kinds), kinds):
                 out.append(((mon + timedelta(days=day)).isoformat(), "run", kind, self._run_minutes(kind, kinds, weekly)))
         return sorted(out)
 
     @staticmethod
-    def _run_days(lift_days: list[int], templates: list[str], kinds: list[str]) -> list[int]:
+    def _run_days(lift_days: list[int], lower: list[bool], kinds: list[str]) -> list[int]:
         """Long run at the weekend, intervals mid-week away from the day
         before a leg day, easy runs on the free days left (else after an
         upper-body session)."""
-        lower_next = {d - 1 for d, t in zip(lift_days, templates) if TEMPLATES[t][1]}
-        upper = [d for d, t in zip(lift_days, templates) if not TEMPLATES[t][1]]
+        lower_next = {d - 1 for d, leg in zip(lift_days, lower) if leg}
+        upper = [d for d, leg in zip(lift_days, lower) if not leg]
         free = [d for d in range(7) if d not in lift_days]
         used: list[int] = []
 
@@ -338,7 +466,7 @@ create table if not exists coach_lifts (
     @staticmethod
     def _run_minutes(kind: str, kinds: list[str], weekly: float) -> int:
         """The week's running time split so the long run is the longest."""
-        share = RUN_SHARES[len(kinds)][kind]
+        share = RUN_SHARES[len(kinds)].get(kind, 0.4 if kind == "intervals" else 0.5)
         floor = 30 if kind == "intervals" else 20
         return int(max(floor, round(weekly * share / 5) * 5))
 
@@ -476,9 +604,10 @@ create table if not exists coach_lifts (
         eq = EQUIPMENT.index(p["equipment"])
         cap = EXERCISES_BY_MINUTES[p["minutes"]]
         out = []
-        for i, (slot, sets) in enumerate(TEMPLATES[template][2]):
-            key = SLOTS[slot][eq]
-            if key is None or any(x["key"] == key for x in out):
+        _, _, items, custom = self.tpl(template)
+        for slot, sets in items:
+            key = slot if custom else SLOTS[slot][eq]
+            if key is None or key not in LIB or any(x["key"] == key for x in out):
                 continue
             ex = LIB[key]
             st = self.lift(key)
@@ -493,8 +622,9 @@ create table if not exists coach_lifts (
                 sets = max(1, sets - 1)
             rir = WEEK_RIR[wk] + (1 if readiness == "red" else 0)
             out.append({"key": key, "name": ex.name, "short": ex.short, "sets": sets, "reps": st["reps"],
-                        "load": load, "bodyweight": ex.inc is None, "rir": rir, "deload": wk == 3})
-            if len(out) >= cap:
+                        "load": load, "bodyweight": ex.inc is None or (key in BODYWEIGHT_FIRST and load is None),
+                        "rir": rir, "deload": wk == 3, "cue": CUES.get(key)})
+            if not custom and len(out) >= cap:
                 break
         return out
 
@@ -620,7 +750,7 @@ create table if not exists coach_lifts (
         self._update_session(sid, status="done", completed_at=to_iso(utc_now()))
         done = len(s["results"])
         self.store.add_log_once(f"coach:{sid}", self.area, "strength", s["minutes"], "min",
-                                f"{TEMPLATES[s['template']][0]}: {done} exercises logged", None)
+                                f"{self.tpl(s['template'])[0]}: {done} exercises logged", None)
         if wk == 3:
             return f"Deload session done ({done} exercises). Loads stay put this week."
         return "Done. Next time: " + ("; ".join(changes) if changes else "same targets, own them.")
@@ -730,9 +860,8 @@ create table if not exists coach_lifts (
             self._save_profile(p)
         return text
 
-    @staticmethod
-    def _title(s: dict) -> str:
-        return TEMPLATES[s["template"]][0] if s["kind"] == "lift" else RUN_TITLE.get(s["template"], s["template"])
+    def _title(self, s: dict) -> str:
+        return self.tpl(s["template"])[0] if s["kind"] == "lift" else RUN_TITLE.get(s["template"], s["template"])
 
     # -------- text
 
@@ -753,7 +882,9 @@ create table if not exists coach_lifts (
         status = " ✅" if s["status"] == "done" else " (skipped)" if s["status"] == "skipped" else ""
         if s["kind"] == "run":
             return self.run_plan(s, level) + status
-        lines = [f"{TEMPLATES[s['template']][0]} ({s['minutes']} min){status}"]
+        lines = [f"{self.tpl(s['template'])[0]} ({s['minutes']} min){status}"]
+        if self.day_note(s["template"]) and s["status"] == "planned":
+            lines.append(self.day_note(s["template"]))
         for i, x in enumerate(self.lift_plan(s["template"], date.fromisoformat(s["day"]), level), 1):
             mark = MARK.get(s["results"].get(x["key"]), "")
             lines.append(f"{mark + ' ' if mark else ''}{i}. {x['name']} {self._prescription(x)}")
@@ -762,6 +893,8 @@ create table if not exists coach_lifts (
     @staticmethod
     def _prescription(x: dict) -> str:
         sets = f"{x['sets']}×{x['reps']}"
+        if x.get("cue"):
+            return f"{sets} · {x['cue']}"
         rir = f"{x['rir']} in reserve"
         if x["bodyweight"]:
             return f"{sets} bodyweight · {rir}"
@@ -840,7 +973,7 @@ def today_card(coach: Coach) -> tuple[str, dict]:
                 key, sid = x["key"], s["id"]
                 row = [_btn(f"✓ {x['short']}", f"cx:{sid}:{key}:h"), _btn("⤴", f"cx:{sid}:{key}:e"),
                        _btn("↓", f"cx:{sid}:{key}:m")]
-                if not x["bodyweight"]:
+                if LIB[key].inc is not None:
                     row.append(_btn("⚖", f"cw:{sid}:{key}"))
                 rows.append(row)
             rows.append([_btn("✅ Finish lifting", f"cf:{s['id']}")])
@@ -903,7 +1036,7 @@ def build_coach_tools(coach: Coach | None) -> list[Tool]:
             if not lift:
                 out.append("No open lifting session today, so no outcome logged.")
             elif key not in today_keys():
-                title = TEMPLATES[lift[0]["template"]][0]
+                title = coach.tpl(lift[0]["template"])[0]
                 names = ", ".join(LIB[k].name for k in today_keys())
                 out.append(f"{LIB[key].name} isn't in today's session ({title}: {names}), so no outcome logged.")
             else:
@@ -933,6 +1066,27 @@ def build_coach_tools(coach: Coach | None) -> list[Tool]:
             }, "required": []},
             func=lambda **kw: coach.set_option(**kw) if coach.profile() else coach.setup(**{
                 "goal": "recomp", "lift_days": 3, "run_days": 2, "equipment": "gym", "experience": "mid", **kw}),
+        ),
+        Tool(
+            name="coach_program",
+            description=("Set or change HIS OWN lifting program (the exercises he actually does, on his days) "
+                         "instead of a built-in split: give every lifting day in order with its exercises and "
+                         "sets, his lifting weekdays, and optionally his runs. For a swap or an extra set, pass the "
+                         "whole program with the change. Exercises are library keys or names: "
+                         + ", ".join(sorted(LIB)) + ". Needs coach_setup done first (goal, equipment...)."),
+            parameters={"type": "object", "properties": {
+                "days": {"type": "array", "items": {"type": "object", "properties": {
+                    "title": {"type": "string", "description": "short, e.g. 'Day A · Chest + squat'"},
+                    "note": {"type": "string", "description": "one line shown with the session: supersets "
+                                                              "(by number), what to keep when short on time"},
+                    "exercises": {"type": "array", "items": {"type": "object", "properties": {
+                        "exercise": {"type": "string"}, "sets": {"type": "integer"}}, "required": ["exercise"]}}},
+                    "required": ["title", "exercises"]}},
+                "lift_weekdays": {"type": "array", "items": {"type": "string"}, "description": "e.g. [\"tue\", \"thu\", \"sat\"]"},
+                "run_kinds": {"type": "array", "items": {"type": "string", "enum": list(RUN_TITLE)},
+                              "description": "his runs each week, e.g. [\"intervals\", \"long\"]"},
+            }, "required": ["days"]},
+            func=lambda days, lift_weekdays=None, run_kinds=None: coach.set_program(days, lift_weekdays, run_kinds),
         ),
         Tool(
             name="coach_today",
