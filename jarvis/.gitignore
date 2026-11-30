@@ -6,3 +6,6 @@ data/*
 !data/.gitkeep
 *.egg-info/
 .DS_Store
+
+# RealtimeSTT debug log (runtime output, not source)
+realtimesst.log
