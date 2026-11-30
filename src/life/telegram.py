@@ -50,6 +50,7 @@ def reminder_keyboard(rid: int) -> dict:
 class TelegramClient:
     def __init__(self, token: str):
         self._base = f"https://api.telegram.org/bot{token}/"
+        self._files = f"https://api.telegram.org/file/bot{token}/"
         # long polls hold the connection ~50s; give reads room beyond that
         self._http = httpx.AsyncClient(timeout=httpx.Timeout(75.0, connect=15.0))
 
@@ -145,6 +146,17 @@ class TelegramClient:
             await self.call("editMessageReplyMarkup", chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
         except Exception:
             pass
+
+    async def download(self, file_id: str) -> bytes:
+        """A file he sent (voice note, photo, document): up to 20 MB, the Bot API's limit."""
+        info = await self.call("getFile", file_id=file_id)
+        path = (info or {}).get("file_path")
+        if not path:
+            raise TelegramError("getFile: no file path (over 20 MB?)")
+        resp = await self._http.get(self._files + path)
+        if resp.status_code != 200:
+            raise TelegramError(f"download: HTTP {resp.status_code}", resp.status_code)
+        return resp.content
 
     async def close(self) -> None:
         await self._http.aclose()

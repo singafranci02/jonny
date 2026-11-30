@@ -13,6 +13,7 @@ tools and delegation but don't poll Telegram or send reminders.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
 import re
@@ -21,8 +22,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from ..context import Conversation
-from . import board, coach as coaching, mac as macjobs
-from .areas import ensure_folders, folder_status, full_disk_access_target, workspace_root
+from . import board, coach as coaching, google as googling, mac as macjobs, media
+from .areas import ensure_folders, folder_status, full_disk_access_target, inbox_name, workspace_root
 from .clock import from_iso, parse_days, to_iso, utc_now
 from .telegram import TelegramClient, TelegramError, reminder_keyboard
 
@@ -60,6 +61,8 @@ HELP = (
     "📅 Today: what's on\n"
     "📝 Log: sleep, mood, training in one tap\n"
     "/strava: connect Strava, so workouts log themselves\n"
+    "/google: connect Gmail, Calendar and Drive (as many accounts as you like)\n"
+    "🎙 Voice notes, photos and files work too: a receipt, a letter, a screenshot, a PDF\n"
     "/mac: jobs for Claude Code on the Mac mini (\"/mac jarvis: fix the failing test\" starts one)\n\n"
     "Text works too: \"remind me to call mum Sunday 6pm\", \"plan my training week\", "
     "\"work on YardBird: draft the founder contributions note\", \"on the Mac: tidy my Downloads\""
@@ -132,6 +135,10 @@ class LifeService:
         self._mac_kick = asyncio.Event()
         self._mac_shown: dict[int, tuple[str, float]] = {}  # card text last shown, and when
         self._replying = 0  # Jarvis replies in flight: a new job's card waits for the reply to go first
+        # voice notes → text (the server hands in its already-loaded Whisper model)
+        self.transcribe = media.Transcriber(self.cfg)
+        vision = lcfg.get("vision_tier", "hard")
+        self.vision_tier = vision if vision in tiers else self.coordinator_tier
 
     # ---------------- lifecycle ----------------
 
@@ -287,11 +294,18 @@ class LifeService:
         if chat_id != self.owner_chat:
             return  # ignore everyone else
         if not text:
-            await self.tg.send(chat_id, "I can only read text for now.")
+            if media.kind(msg):
+                await self._on_media(chat_id, msg)
+            else:
+                await self.tg.send(chat_id, "I can read text, voice notes, photos and files.")
             return
         if text.startswith(("/start", "/help", "/menu")):
             await self.tg.send(chat_id, HELP, board.menu_keyboard())
             await asyncio.to_thread(self.store.set_setting, "menu_version", board.MENU_VERSION)
+            return
+        google = self._google()
+        if text.startswith("/google") or google is not None and google.looks_like_callback(text):
+            await self._on_google(chat_id, text)
             return
         if text.startswith("/strava") or self._strava() and self._strava().looks_like_callback(text):
             await self._on_strava(chat_id, text)
@@ -388,11 +402,116 @@ class LifeService:
         async with self._inflight_lock:  # drop leftovers the loop above didn't re-save
             await asyncio.to_thread(self.store.set_setting, INFLIGHT, list(self._inflight.values()))
 
+    async def _on_media(self, chat_id: int, msg: dict) -> None:
+        """A voice note becomes text and goes on as if typed; a photo or file
+        is saved in the Jarvis folder, read, and handed to Jarvis."""
+        kind = media.kind(msg)
+        item = media.attachment(msg)
+        caption = (msg.get("caption") or "").strip()
+        if (item.get("file_size") or 0) > media.MAX_BYTES:
+            await self.tg.send(chat_id, "That's over 20 MB, Telegram's limit for bots. Put it in the Jarvis folder "
+                                        "instead and tell me where.")
+            return
+        typing = asyncio.ensure_future(self._keep_typing())
+        try:
+            data = await self.tg.download(item["file_id"])
+            if kind == "voice":
+                try:
+                    text = await asyncio.to_thread(self.transcribe, data)
+                except Exception as e:
+                    log.exception("voice note not transcribed")
+                    await self.tg.send(chat_id, f"I couldn't transcribe that ({type(e).__name__}). Try again, or type it.")
+                    return
+                if not text:
+                    await self.tg.send(chat_id, "I couldn't make out any words in that voice note.")
+                    return
+                said = {k: v for k, v in msg.items() if k not in media.VOICE_KEYS and k != "caption"}
+                typing.cancel()
+                await self._on_message({**said, "text": f"{caption}\n{text}".strip()})  # as if he'd typed it
+                return
+            folder = workspace_root(self.cfg) / inbox_name(self.cfg) / "Telegram"
+            path = await asyncio.to_thread(media.save, folder, media.file_name(msg, self.clock.now()), data)
+            where = str(path.relative_to(workspace_root(self.cfg)))
+            if kind == "photo":
+                mime = (msg.get("document") or {}).get("mime_type") or "image/jpeg"
+                text = media.photo_message(caption, where, await self._describe(data, mime, caption))
+            else:
+                text = await asyncio.to_thread(media.file_message, caption, where, path.name, data)
+        except Exception as e:
+            log.exception("telegram %s not handled", kind)
+            await self.tg.send(chat_id, f"I couldn't take that {kind} in ({type(e).__name__}). Try again in a moment.")
+            return
+        finally:
+            typing.cancel()
+        await self._reply(chat_id, text, key=str(msg.get("message_id") or to_iso(utc_now())))
+
+    async def _describe(self, data: bytes, mime: str, caption: str) -> str | None:
+        """What a photo shows, with its text copied out (one vision call)."""
+        ready = await asyncio.to_thread(media.prepare_image, data, mime)
+        if ready is None:
+            return None
+        image, image_mime = ready
+        ask = media.DESCRIBE + (f"\nHis caption: {caption}" if caption else "")
+        content = [{"type": "image", "source": {"type": "base64", "media_type": image_mime,
+                                                "data": base64.b64encode(image).decode()}},
+                   {"type": "text", "text": ask}]
+        try:
+            resp = await self.session.llm.chat("You read images carefully and literally.",
+                                               [{"role": "user", "content": content}], tier=self.vision_tier)
+        except Exception as e:
+            log.warning("photo not described: %s", e)
+            return None
+        return (resp.text or "").strip() or None
+
     def _strava(self):
         return getattr(self.life, "strava", None)
 
     def _coach(self):
         return getattr(self.life, "coach", None)
+
+    def _google(self):
+        return getattr(self.life, "google", None)
+
+    async def _on_google(self, chat_id: int, text: str) -> None:
+        """/google lists his accounts and sends a sign-in link; the pasted
+        localhost address finishes one; /google remove <account> takes one off."""
+        g = self._google()
+        if g is None:
+            await self.tg.send(chat_id, "Google isn't available here.")
+            return
+        if not g.keys():
+            await self.tg.send(chat_id, googling.SETUP)
+            return
+        if g.looks_like_callback(text):
+            try:
+                account = await asyncio.to_thread(g.finish_connect, text)
+            except Exception as e:
+                await self.tg.send(chat_id, f"Google didn't connect: {e}")
+                return
+            await asyncio.to_thread(self.store.log_message, "in", "command", "/google (connected an account)")
+            n = len(await asyncio.to_thread(g.accounts))
+            more = f" That's {n} accounts." if n > 1 else ""
+            await self.tg.send(chat_id, f"Connected {account}: Gmail, Calendar and Drive are ready.{more} "
+                                        "/google adds another.")
+            return
+        await asyncio.to_thread(self.store.log_message, "in", "command", text.split()[0])
+        parts = text.split(maxsplit=2)
+        if len(parts) >= 2 and parts[1].lower() in ("remove", "disconnect"):
+            try:
+                name = await asyncio.to_thread(g.disconnect, parts[2] if len(parts) > 2 else "")
+            except Exception as e:
+                await self.tg.send(chat_id, f"Couldn't: {e}")
+                return
+            await self.tg.send(chat_id, f"Removed {name}.")
+            return
+        accounts = await asyncio.to_thread(g.accounts)
+        broken = set(await asyncio.to_thread(g.broken))
+        lines = [f"{'⚠ sign in again: ' if a in broken else '✓ '}{a}" for a in accounts]
+        head = ("Connected:\n" + "\n".join(lines) + "\n\n") if accounts else ""
+        tail = "\n\n/google remove <account> takes one off." if accounts else ""
+        url = await asyncio.to_thread(g.connect_url)
+        await self.tg.send(chat_id, head + googling.CONNECT + tail,
+                           {"inline_keyboard": [[{"text": "Connect Google", "url": url}]]})
 
     async def _on_coach_button(self, q: dict, message: dict, chat_id: int, action: str, rest: str) -> None:
         """Training taps: setup (co), lift outcome (cx), weight (cw), finish
@@ -978,6 +1097,7 @@ class LifeService:
             "timezone": self.clock.tz_name,
             "index": self.life.index.status() if self.life.index is not None else None,
             "mac": self.mac.status() if self.mac is not None else None,
+            "google": self._google().status() if self._google() is not None else None,
             "coordinator_model": self.cfg["llm"]["tiers"][self.coordinator_tier]["model"],
             "area_model": self.cfg["llm"]["tiers"].get(self.life.agents.tier_name, {}).get("model"),
             "checkins": [

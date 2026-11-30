@@ -105,6 +105,7 @@ async def _startup() -> None:
         from .life.service import LifeService
 
         life = LifeService(session)
+        life.transcribe = _transcribe_audio  # Telegram voice notes share the /stt model
         _state["life"] = life
         await life.start()
     _state["tts"] = None  # lazily built on first /tts call
@@ -305,21 +306,24 @@ async def stt(request: Request) -> dict:
     if not audio_bytes or len(audio_bytes) > 25_000_000:
         raise HTTPException(400, "bad audio")
 
-    def transcribe() -> str:
-        scfg = _state["session"].cfg["stt"]
-        segments, _info = _ensure_whisper().transcribe(
-            io.BytesIO(audio_bytes),
-            language=(scfg.get("language") or None),
-            beam_size=scfg.get("beam_size", 5),
-            initial_prompt=_stt_initial_prompt(),
-            condition_on_previous_text=False,
-            vad_filter=True,
-        )
-        return " ".join(s.text.strip() for s in segments).strip()
-
     loop = asyncio.get_event_loop()
-    text = await loop.run_in_executor(None, transcribe)
+    text = await loop.run_in_executor(None, _transcribe_audio, audio_bytes)
     return {"text": text}
+
+
+def _transcribe_audio(audio_bytes: bytes) -> str:
+    """Audio (webm/opus from the browser, ogg/opus from Telegram, wav...) to
+    text with faster-whisper, biased toward his names."""
+    scfg = _state["session"].cfg["stt"]
+    segments, _info = _ensure_whisper().transcribe(
+        io.BytesIO(audio_bytes),
+        language=(scfg.get("language") or None),
+        beam_size=scfg.get("beam_size", 5),
+        initial_prompt=_stt_initial_prompt(),
+        condition_on_previous_text=False,
+        vad_filter=True,
+    )
+    return " ".join(s.text.strip() for s in segments).strip()
 
 
 def _speakable(text: str) -> str:
