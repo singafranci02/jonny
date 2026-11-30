@@ -880,9 +880,9 @@ class LifeService:
             except (ValueError, TypeError, AttributeError):
                 await self.tg.send(chat_id, f"Couldn't log that. Send just the number, in {'kg' if weight else 'cm'}.")
                 return True
-            p = await asyncio.to_thread(lean.progress)
+            ph = await asyncio.to_thread(lean.physique)
             await self.tg.send(chat_id, f"{'⚖' if weight else '📏'} {value:g} {'kg' if weight else 'cm'} · "
-                                        f"lean goal {p['pct']}%")
+                                        f"physique {leaning.bar(ph['pct'])} {ph['pct']}%")
         elif pending["kind"] == "new_project":
             title = " ".join(text.split())[:120]
             if pending.get("area") and self._area(pending["area"]):

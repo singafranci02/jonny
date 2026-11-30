@@ -2778,7 +2778,7 @@ def test_lean_day_score_meals_and_buttons(cfg, store, clock):
     assert lean.score()["parts"]["t"] == (10, 20)
     b = _buttons(L.day_keyboard(lean))
     assert b["ln:p:3"] == "✓190+ g" and b["ln:c:2"] == "💧 Clean" and b["ln:c:0"] == "✓Alcohol" and b["ln:s:6"] == "✓6h"
-    assert lean.summary() == ("🎯 Lean goal 0% · today 76%\nMeals logged: 55/190 g protein · 700/2,200 kcal")
+    assert lean.summary() == "🎯 Physique ░░░░░░░░░░ 0% · today 76%\nMeals: 55/190 g protein · 700/2,200 kcal"
     assert lean.week() == {"pct": 76, "days": 1, "weakest": "t"}
     assert len(store.get_logs(None, "lean_clean")) == 1  # re-taps replace today's value
 
@@ -2787,7 +2787,7 @@ def test_lean_day_score_meals_and_buttons(cfg, store, clock):
     assert mk["ln:xo:0"] == "✏️ Waist" and not any(k.startswith("ln:x:") for k in mk)  # no waist known yet
     lean.log_weight(89.6)
     assert _buttons(L.morning_keyboard(lean))["ln:w:89.6"] == "✓89.6"
-    assert lean.morning() == "🎯 ⚖ 89.6 kg · lean goal 4% · rest day: 2,200 kcal, 190 g protein"
+    assert lean.morning() == "🎯 Physique ░░░░░░░░░░ 4% · ⚖ 89.6 kg\nRest day: 2,200 kcal, 190 g protein"
     assert all(len(k.encode()) <= 64 for k in mk)
     with pytest.raises(ValueError):
         lean.log_weight(8)
@@ -2816,9 +2816,10 @@ def test_service_lean_goal_on_telegram(cfg, store, clock, monkeypatch):
     svc.life.lean.add_scan((clock.today() - timedelta(days=10)).isoformat(), weight_kg=90, body_fat_pct=20)
     asyncio.run(svc.run_checkin(svc.checkin_by_key("evening")))
     text, kb = svc.tg.sent[-1][1], svc.tg.sent[-1][2]
-    assert text == "How was today?\n\n🎯 Lean goal 0%" and "ln:p:3" in _buttons(kb)
+    assert text == "How was today?\n\n🎯 Physique ░░░░░░░░░░ 0%" and "ln:p:3" in _buttons(kb)
     asyncio.run(svc._on_button(btn("ln:p:3", text)))
-    assert svc.tg.answers[-1] == "🥩 Protein hit ✓" and svc.tg.edits[-1] == "How was today?\n\n🎯 Lean goal 0% · today 100%"
+    assert svc.tg.answers[-1] == "🥩 Protein hit ✓"
+    assert svc.tg.edits[-1] == "How was today?\n\n🎯 Physique ░░░░░░░░░░ 0% · today 100%"
     asyncio.run(svc._on_button(btn("ln:c:0", svc.tg.edits[-1])))
     assert svc.tg.edits[-1].endswith("today 75%") and svc.tg.edits[-1].count("🎯") == 1
 
@@ -2826,12 +2827,102 @@ def test_service_lean_goal_on_telegram(cfg, store, clock, monkeypatch):
     svc.session.reply = "NOTHING"  # nothing else to say: the weigh-in still goes out
     asyncio.run(svc.run_checkin(svc.checkin_by_key("brief")))
     text, kb = svc.tg.sent[-1][1], svc.tg.sent[-1][2]
-    assert text.startswith("🎯 lean goal 0%") and "ln:w:89.0" in _buttons(kb)
+    assert text.startswith("🎯 Physique ░░░░░░░░░░ 0%\n") and "ln:w:89.0" in _buttons(kb)
     asyncio.run(svc._on_button(btn("ln:w:89.0", text, kb)))
-    assert store.today_value("fitness", "weight") == 89.0 and svc.tg.edits[-1].startswith("🎯 ⚖ 89 kg · lean goal")
+    assert store.today_value("fitness", "weight") == 89.0 and "% · ⚖ 89 kg\n" in svc.tg.edits[-1]
     asyncio.run(svc._on_button(btn("ln:wo:0", text, kb)))
     prompt_id = len(svc.tg.sent)
     asyncio.run(svc._on_message({"chat": {"id": 42}, "text": "88,6 kg", "reply_to_message": {"message_id": prompt_id}}))
-    assert store.today_value("fitness", "weight") == 88.6 and svc.tg.sent[-1][1].startswith("⚖ 88.6 kg · lean goal")
+    assert store.today_value("fitness", "weight") == 88.6 and svc.tg.sent[-1][1].startswith("⚖ 88.6 kg · physique ")
     assert len(store.get_logs(None, "weight")) == 1
     assert svc.session.calls and all("[scheduled" in c["text"] for c in svc.session.calls)  # taps used no model
+
+
+def test_coach_runs_his_own_program_on_his_days(cfg, store, clock):
+    from src.life.coach import Coach, build_coach_tools, exercise_key, monday
+
+    coach = Coach(store, clock, "fitness")
+    coach.setup("lean", 3, 2, "gym", "mid")
+    tools = {t.name: t for t in build_coach_tools(coach)}
+    days = [
+        {"title": "Day A", "exercises": [{"exercise": "squat", "sets": 3}, {"exercise": "Bench press", "sets": 4},
+                                         {"exercise": "pull-up", "sets": 3}, {"exercise": "incline_db", "sets": 3},
+                                         {"exercise": "curl", "sets": 3}, {"exercise": "pushdown", "sets": 3},
+                                         {"exercise": "hanging leg raise", "sets": 3}]},
+        {"title": "Day B", "exercises": [{"exercise": "box jump", "sets": 3}, {"exercise": "landmine", "sets": 3},
+                                         {"exercise": "hammer curl", "sets": 3}]},
+        {"title": "Day C", "exercises": [{"exercise": "deadlift (barbell)", "sets": 3}, {"exercise": "fly"}]},
+    ]
+    out = tools["coach_program"].func(days=days, lift_weekdays=["tue", "thu", "sat"], run_kinds=["intervals", "long"])
+    assert "Lifting 3×/week (Tue, Thu, Sat): Day A / Day B / Day C" in out and "Intervals, Long run" in out
+    week = coach.desired_week(monday(clock.today()))
+    by_day = {date.fromisoformat(d).weekday(): (kind, t) for d, kind, t, _ in week}
+    assert by_day == {1: ("lift", "c0"), 3: ("lift", "c1"), 5: ("lift", "c2"), 6: ("run", "long"), 2: ("run", "intervals")}
+    plan = coach.lift_plan("c0", clock.today())
+    assert [x["key"] for x in plan] == ["squat", "bench", "pullup", "incline_db", "curl", "pushdown", "leg_raise"]
+    assert plan[1]["sets"] in (4, 5)  # his sets (one more on the main lifts in the peak week)
+    assert coach.tpl("c1")[1] is True and coach.tpl("c2")[0] == "Day C"  # box jumps make it a leg day
+    days[1]["note"] = "Supersets 2+3."
+    days[1]["exercises"].append({"exercise": "dip", "sets": 3})
+    coach.set_program(days, ["tue", "thu", "sat"])
+    thu = next(d for d, kind, t, _ in coach.desired_week(monday(clock.today())) if t == "c1")
+    coach.plan_week(monday(clock.today()))
+    rows = coach.sessions(date.fromisoformat(thu), date.fromisoformat(thu))
+    if rows:  # (past days of this week aren't planned)
+        text = coach.session_text(rows[0])
+        assert "\nSupersets 2+3.\n" in text and "Box jump 3×5 · explosive" in text and "Dip (add weight past 12 reps) 3×6 bodyweight" in text
+    plan = coach.lift_plan("c1", clock.today())
+    dip = next(x for x in plan if x["key"] == "dip")
+    assert dip["bodyweight"] and coach._prescription(dip).startswith("3×6 bodyweight")
+    coach.set_weight("dip", 10)
+    assert not next(x for x in coach.lift_plan("c1", clock.today()) if x["key"] == "dip")["bodyweight"]
+    coach.set_option(minutes=75)  # a tweak keeps his program
+    assert coach.profile()["program"][0]["title"] == "Day A"
+    coach.set_option(lift_days=2)  # a different number of days drops it
+    assert coach.profile()["program"] is None and coach.split() == ["full_a", "full_b"]
+    with pytest.raises(ValueError):
+        exercise_key("underwater basket weaving")
+    with pytest.raises(ValueError):
+        coach.set_program(days, ["tue", "thu"])
+
+
+def test_physique_bar_strength_engine_and_usual_meals(cfg, store, clock):
+    from src.life import lean as L
+    from src.life.coach import Coach
+
+    coach = Coach(store, clock, "fitness")
+    lean = L.Lean(store, clock, ["work", "fitness", "health"], coach)
+    lean.add_scan((clock.today() - timedelta(days=10)).isoformat(), weight_kg=90, body_fat_pct=20)
+    assert lean.physique()["parts"] == {"lean": 0} and lean.strength() is None and lean.engine() is None
+    coach._save_lift({"exercise": "bench", "load": 65, "reps": 8, "misses": 0, "history": [
+        {"day": "2026-01-06", "load": 60, "reps": 8, "outcome": "hit"},
+        {"day": "2026-01-13", "load": 65, "reps": 8, "outcome": "hit"},
+        {"day": "2026-01-20", "load": 70, "reps": 6, "outcome": "missed"}]})  # a miss doesn't count
+    coach._save_lift({"exercise": "squat", "load": 100, "reps": 5, "misses": 0, "history": [
+        {"day": "2026-01-06", "load": 80, "reps": 5, "outcome": "hit"},
+        {"day": "2026-01-13", "load": 100, "reps": 5, "outcome": "hit"}]})  # legs aren't in the bar
+    assert lean.strength() == {"pct": 83, "gain": 8.3, "lifts": 1}
+    store.add_log("fitness", "workout", 45, "min", "Run 7.1 km, 6:20/km")
+    assert lean.engine() == {"pct": 60, "longest": 45, "target": 75}
+    ph = lean.physique()
+    assert ph["pct"] == round(0.3 * 83 + 0.2 * 60) and L.bar(ph["pct"]) == "▓▓▓▓░░░░░░"
+    st = lean.status()
+    assert st.startswith("Physique ▓▓▓▓░░░░░░ 37%") and "Strength ▓▓▓▓▓▓▓▓░░ 83%" in st and "Engine ▓▓▓▓▓▓░░░░ 60%" in st
+
+    # his routine breakfast counts on weekdays without being logged, never at weekends
+    tools = {t.name: t for t in L.build_lean_tools(lean)}
+    out = tools["usual_meal"].func(name="Cereal with milk and coffee", protein_g=12, kcal=360, slot="breakfast",
+                                   days="weekdays", assume=True)
+    assert "counted automatically" in out
+    monday_, saturday = date(2026, 11, 30), date(2026, 12, 5)
+    assert [m["name"] for m in lean.assumed_meals(monday_, {})] == ["Cereal with milk and coffee"]
+    assert lean.assumed_meals(saturday, {}) == []
+    replaced = {"protein_g": [{"note": "[breakfast] eggs on toast", "value": 25}]}
+    assert lean.assumed_meals(monday_, replaced) == []
+    assert "Easiest protein win" in lean.status()
+    if clock.today().weekday() < 5:
+        assert "plus your usual Cereal with milk and coffee" in tools["meal_log"].func(
+            description="chicken wrap", protein_g=40, kcal=550, slot="lunch")
+        assert lean.day_values(clock.today())["protein_g"] == 52
+    assert tools["meal_log"].func(usual="nope").startswith("No usual meal called")
+    assert tools["usual_meal"].func(name="Cereal with milk and coffee", forget=True).startswith("Forgot")

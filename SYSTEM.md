@@ -248,6 +248,12 @@ you (Telegram / voice / website) ──► Jarvis ── delegate (parallel) ─
   7-day vs 28-day load ratio) swaps or trims sessions. The weekly review
   compares his weight trend with the goal's rate and moves the calorie
   adjustment `fuel_targets` uses. Tables `coach_sessions`, `coach_lifts`.
+  **His own program** (`coach_program`, profile `program`): days of
+  library exercises with sets, a one-line note (supersets, the short
+  version), on his weekdays (`lift_weekdays`) with his runs (`run_kinds`);
+  templates `c0`, `c1`... replace the built-in split, and progression,
+  blocks and readiness work the same. Re-running the 6-tap setup keeps it
+  while the number of days still fits.
 - **The lean goal** (`src/life/lean.py`): one % for how far he is toward
   a target body fat (default 11%), and one for how well the day served it.
   A body scan (InBody, DEXA; `body_scan_add`, settings `body_scans`) anchors
@@ -266,8 +272,16 @@ you (Telegram / voice / website) ──► Jarvis ── delegate (parallel) ─
   Calorie targets come from the scan's BMR (x 1.4 on a rest day, 500
   under on a cut, +300/+500 on training/hard days, plus the coach's
   adjustment); protein 2.6 g per kg of lean mass. `fuel_targets` uses the
-  same scan. No model calls. Tools: `lean_status`, `meal_log`,
-  `body_scan_add`, `lean_goal` (Jarvis and the Fitness agent).
+  same scan. No model calls. The bar he sees is **Physique %**: Lean (the
+  goal %) 50%, Strength 30% (his chest and arm lifts' estimated 1-rep max,
+  Epley, from `coach_lifts` history, against +10%), Engine 20% (longest run
+  in 3 weeks against 75 min), averaged over the parts with data and drawn
+  as ▓▓▓░░░░░░░. **Usual meals** (settings `usual_meals`, tool `usual_meal`):
+  his routine meals; `assume` ones (his weekday breakfast) count on their
+  days without being logged, unless he logs that slot (`meal_log` slot,
+  stored as a `[slot]` prefix on the note). Tools: `lean_status`,
+  `meal_log`, `usual_meal`, `body_scan_add`, `lean_goal` (Jarvis and the
+  Fitness agent).
 - **Strava** (`src/life/strava.py`, ported from MacroClaw): `/strava` on
   Telegram links an account (OAuth to a localhost address that is pasted
   back); activities then sync every 30 minutes into Fitness `workout` logs,
