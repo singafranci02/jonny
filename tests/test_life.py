@@ -2926,3 +2926,39 @@ def test_physique_bar_strength_engine_and_usual_meals(cfg, store, clock):
         assert lean.day_values(clock.today())["protein_g"] == 52
     assert tools["meal_log"].func(usual="nope").startswith("No usual meal called")
     assert tools["usual_meal"].func(name="Cereal with milk and coffee", forget=True).startswith("Forgot")
+
+
+def test_siri_talks_hands_free_in_the_telegram_conversation(cfg, store, clock, monkeypatch):
+    from src.life import siri
+
+    assert siri.is_bye("Stop.") and siri.is_bye("That's all, Jarvis") and siri.is_bye("  ")
+    assert siri.is_bye("That is all, Jarvis.") and siri.is_bye("I am done")
+    assert siri.is_bye("thank you") and not siri.is_bye("stop the solana jobs")
+    assert not siri.is_bye("No") and not siri.is_bye("what's on today")
+    said = siri.speakable("🎯 Physique ▓▓▓░░ 40% · today 80%\n**Run** 5 km → 25 min\nhttps://x.y/z")
+    assert said == "Physique 40%, today 80%. Run 5 km to 25 min. the link."
+
+    svc = _service(cfg, store, clock, monkeypatch, reply="Logged: 5 km run ✅")
+    assert asyncio.run(siri.answer(svc, "ran 5k")) == {"say": "Logged: 5 km run."}
+    call = svc.session.calls[-1]
+    assert call["conversation"] is svc.text_convo and call["tier"] == "coordinator"
+    assert "Channel: Siri" in call["note"] and "text chat" not in call["note"]
+    assert asyncio.run(siri.answer(svc, "Bye")) == {"say": "Talk soon.", "end": "yes"}
+    assert len(svc.session.calls) == 1  # a goodbye never reaches the model
+
+    class Slow(FakeSession):
+        async def turn(self, *a, **k):
+            await asyncio.sleep(0.05)
+            return await super().turn(*a, **k)
+
+    # a slow answer: Siri says it's coming, and Telegram gets it when it's ready
+    svc.session = Slow(cfg, store, clock, "Your week: three runs, two lifts.")
+    monkeypatch.setattr(siri, "WAIT_S", 0.01)
+
+    async def slow():
+        out = await siri.answer(svc, "how was my week")
+        await asyncio.sleep(0.1)
+        return out
+
+    assert asyncio.run(slow()) == {"say": siri.LATE, "end": "yes"}
+    assert svc.tg.sent[-1][1] == "Your week: three runs, two lifts."

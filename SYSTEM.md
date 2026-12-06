@@ -40,7 +40,7 @@ sends your voice to the Mac and plays back what the Mac produces.
 
 ---
 
-## 2. The three faces
+## 2. The four faces
 
 ### Face A — the Mac (`make voice`)
 Runs entirely on the Mac. Microphone → local Whisper → the brain → Kokoro
@@ -72,6 +72,38 @@ client**: every request is forwarded to the Mac. It holds no AI itself.
 
 The website's API routes (`app/api/*`) are pure proxies to the brain:
 `chat-stream`, `stt`, `tts`, `profile`, `research`, `chat`.
+
+### Face D — Siri on the iPhone ("Hey Siri, Jarvis")
+Hands-free, with no app to open and no button to press. It works on a locked
+phone, with AirPods, in the car and on the Watch.
+- **How it works:** a Shortcut named Jarvis loops. Each time round it:
+  1. dictates (and stops when he pauses),
+  2. POSTs `{"text": …}` to `/siri` over the ngrok tunnel,
+  3. speaks the `say` field back in Siri's voice,
+  4. listens again.
+
+  It stops when the reply carries `"end": "yes"`. That happens when he says
+  "that's all", "stop", "thanks" or "bye", which never reach the model. It
+  also stops when he says nothing.
+- **One conversation:** each turn is the same text conversation as Telegram
+  (`LifeService.chat(text, "siri")`), so the history and memory are shared.
+  Only the reply style changes: a sentence or two, no lists, emoji or links.
+  `src/life/siri.py` also strips any leftover emoji, bars and markdown before
+  Siri reads the reply.
+- **Slow answers:** if a turn takes longer than 40 s (Siri gives up at
+  about a minute), Siri says it's still working and the reply goes to
+  Telegram when it's ready.
+- **Its own key:** `SIRI_TOKEN` in `.env` opens `/siri` and nothing else, so
+  the main `JARVIS_TOKEN` never goes on the phone. To revoke it, change the
+  value and rebuild the Shortcut.
+- **The Shortcut:** it was generated on the Mac and signed with
+  `shortcuts sign --mode anyone`, then added on the iPhone from iCloud Drive.
+  Its actions are:
+  - Repeat
+  - Dictate Text
+  - Get Contents of URL (POST JSON, `Authorization: Bearer <SIRI_TOKEN>`)
+  - Get Dictionary Value `say` → Speak Text
+  - Get Dictionary Value `end` → If it has any value → Stop
 
 ---
 
@@ -524,6 +556,7 @@ Jarvis/  (the brain)
                          mac.py (mac_task: Claude Code jobs on the Mac, from Telegram)
                          google.py (Gmail/Calendar/Drive, several accounts), media.py (voice/photos/files)
                          lean.py (the lean goal: body scans, goal % and day %, meal_log)
+                         siri.py ("Hey Siri, Jarvis": spoken turns of the Telegram chat, /siri)
   tests/                 `make test` (no network): the life organiser + turn-loop hooks
     context.py           assembles profile + memories + knowledge into the prompt
     wakeword/            "hey jarvis" gate + conversation window

@@ -60,6 +60,17 @@ def require_token(authorization: str = Header(default="")) -> None:
         raise HTTPException(401, "unauthorized")
 
 
+def require_siri_token(authorization: str = Header(default="")) -> None:
+    """Siri's own key: it opens /siri and nothing else, so the main token
+    never lives on the phone."""
+    import hmac
+
+    expected = os.environ.get("SIRI_TOKEN", "")
+    token = authorization.removeprefix("Bearer ").strip()
+    if not expected or not hmac.compare_digest(token.encode(), expected.encode()):
+        raise HTTPException(401, "unauthorized")
+
+
 # Life HQ: reminders/tasks/logs, area agents, Telegram (see src/life/)
 from .life.api import make_router as _make_life_router  # noqa: E402
 
@@ -176,6 +187,10 @@ class ResearchIn(BaseModel):
     topic: str
 
 
+class SiriIn(BaseModel):
+    text: str = ""
+
+
 @app.get("/health")
 async def health() -> dict:
     """Liveness + readiness detail for the watchdog and `make doctor`."""
@@ -234,6 +249,18 @@ async def chat(body: ChatIn) -> dict:
         "timings": resp.extra.get("timings"),
         "research_job_id": research_job,
     }
+
+
+@app.post("/siri", dependencies=[Depends(require_siri_token)])
+async def siri(body: SiriIn) -> dict:
+    """"Hey Siri, Jarvis": one spoken turn of the Telegram conversation (see
+    src/life/siri.py). Not under _lock: the text conversation has its own."""
+    from .life import siri as siri_turn
+
+    life = _state.get("life")
+    if life is None:
+        return {"say": "Jarvis is still starting. Try again in a minute.", "end": "yes"}
+    return await siri_turn.answer(life, body.text)
 
 
 def _start_research(topic: str) -> str:
