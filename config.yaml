@@ -348,6 +348,13 @@ tts:
   # spoken when it can't make out what you said (instead of guessing)
   reprompts: ["Sorry, I didn't catch that.", "Come again?", "Say that once more?"]
   say_voice: ""             # macOS say fallback; "" = system default
+
+# "Hey Siri, Jarvis" on the iPhone (src/life/siri.py): her own voice, played
+# by the Shortcut. British female Kokoro voices: bf_emma (warm, mature),
+# bf_isabella, bf_alice, bf_lily. Needs tts.lang_code b.
+siri:
+  voice: bf_emma
+  speed: 1.0
   say_rate: 190
 
 memory:

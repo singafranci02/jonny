@@ -252,15 +252,62 @@ async def chat(body: ChatIn) -> dict:
 
 
 @app.post("/siri", dependencies=[Depends(require_siri_token)])
-async def siri(body: SiriIn) -> dict:
+async def siri(body: SiriIn, request: Request) -> dict:
     """"Hey Siri, Jarvis": one spoken turn of the Telegram conversation (see
     src/life/siri.py). Not under _lock: the text conversation has its own."""
     from .life import siri as siri_turn
 
     life = _state.get("life")
     if life is None:
-        return {"say": "Jarvis is still starting. Try again in a minute.", "end": "yes"}
-    return await siri_turn.answer(life, body.text)
+        out = {"say": "Jarvis is still starting. Try again in a minute.", "end": "yes"}
+    else:
+        out = await siri_turn.answer(life, body.text)
+    clip = await _siri_clip(out["say"])
+    # the Shortcut fetches this with the same key; behind ngrok the public
+    # address is https on the forwarded host
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    scheme = "http" if host.startswith(("127.0.0.1", "localhost")) else "https"
+    out["audio"] = f"{scheme}://{host}/siri/audio/{clip}.mp3"
+    return out
+
+
+_siri_clips: dict[str, tuple[float, bytes]] = {}
+
+
+async def _siri_clip(text: str) -> str:
+    """Her reply as an mp3 in Siri's own voice (config siri.voice), kept
+    10 minutes for the Shortcut to fetch."""
+    import secrets
+    import time as _time
+
+    from .tts import make_tts_engine
+    from .tts.kokoro_tts import SAMPLE_RATE, KokoroTTS
+
+    if _state.get("tts") is None:
+        _state["tts"] = make_tts_engine(_state["session"].cfg)
+    engine = _state["tts"]
+    if not isinstance(engine, KokoroTTS):
+        raise HTTPException(503, "kokoro voice unavailable on this machine")
+    scfg = _state["session"].cfg.get("siri", {})
+    loop = asyncio.get_event_loop()
+    audio = await loop.run_in_executor(
+        None, lambda: engine.synthesize(text, voice=scfg.get("voice", "bf_emma"), speed=scfg.get("speed", 1.0))
+    )
+    mp3 = await loop.run_in_executor(None, _encode_mp3, audio, SAMPLE_RATE)
+    now = _time.time()
+    for old in [k for k, (t, _) in _siri_clips.items() if now - t > 600]:
+        _siri_clips.pop(old, None)
+    clip = secrets.token_urlsafe(12)
+    _siri_clips[clip] = (now, mp3)
+    return clip
+
+
+@app.get("/siri/audio/{clip}.mp3", dependencies=[Depends(require_siri_token)])
+async def siri_audio(clip: str) -> Response:
+    item = _siri_clips.get(clip)
+    if item is None:
+        raise HTTPException(404, "gone")
+    return Response(content=item[1], media_type="audio/mpeg")
 
 
 def _start_research(topic: str) -> str:
