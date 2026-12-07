@@ -29,10 +29,12 @@ class KokoroTTS(TTSEngine):
         self._sd = sounddevice
         self._playing = False
 
-    def synthesize(self, text: str) -> np.ndarray:
+    def synthesize(self, text: str, voice: str | None = None, speed: float | None = None) -> np.ndarray:
+        """`voice`/`speed` override the configured ones for this clip (Siri's
+        own voice, say). The pipeline's language stays the configured one."""
         chunks = [
             audio
-            for _, _, audio in self.pipeline(text, voice=self.voice, speed=self.speed)
+            for _, _, audio in self.pipeline(text, voice=voice or self.voice, speed=speed or self.speed)
         ]
         if not chunks:
             return np.zeros(0, dtype=np.float32)

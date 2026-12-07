@@ -2939,12 +2939,15 @@ def test_siri_talks_hands_free_in_the_telegram_conversation(cfg, store, clock, m
     assert said == "Physique 40%, today 80%. Run 5 km to 25 min. the link."
 
     svc = _service(cfg, store, clock, monkeypatch, reply="Logged: 5 km run ✅")
-    assert asyncio.run(siri.answer(svc, "ran 5k")) == {"say": "Logged: 5 km run."}
+    assert asyncio.run(siri.answer(svc, "ran 5k")) == {"say": "Logged: 5 km run.", "end": "yes"}
     call = svc.session.calls[-1]
     assert call["conversation"] is svc.text_convo and call["tier"] == "coordinator"
     assert "Channel: Siri" in call["note"] and "text chat" not in call["note"]
+    assert "older Englishwoman" in call["note"]
+    svc.session.reply = "Which day, love?"  # only a question keeps the mic open
+    assert asyncio.run(siri.answer(svc, "move my run")) == {"say": "Which day, love?"}
     assert asyncio.run(siri.answer(svc, "Bye")) == {"say": "Talk soon.", "end": "yes"}
-    assert len(svc.session.calls) == 1  # a goodbye never reaches the model
+    assert len(svc.session.calls) == 2  # a goodbye never reaches the model
 
     class Slow(FakeSession):
         async def turn(self, *a, **k):

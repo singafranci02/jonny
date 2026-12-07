@@ -73,36 +73,40 @@ client**: every request is forwarded to the Mac. It holds no AI itself.
 The website's API routes (`app/api/*`) are pure proxies to the brain:
 `chat-stream`, `stt`, `tts`, `profile`, `research`, `chat`.
 
-### Face D — Siri on the iPhone ("Hey Siri, Jarvis")
-Hands-free, with no app to open and no button to press. It works on a locked
-phone, with AirPods, in the car and on the Watch.
-- **How it works:** a Shortcut named Jarvis loops. Each time round it:
-  1. dictates (and stops when he pauses),
+### Face D — Siri on the iPhone (Action button or "Hey Siri, Jarvis")
+One press of the Action button, or "Hey Siri, Jarvis", with no app to open.
+It works on a locked phone, with AirPods, in the car and on the Watch.
+- **How it works:** a Shortcut named Jarvis:
+  1. dictates, and stops after a short pause,
   2. POSTs `{"text": …}` to `/siri` over the ngrok tunnel,
-  3. speaks the `say` field back in Siri's voice,
-  4. listens again.
+  3. fetches the reply's `audio` (an mp3, kept 10 minutes) and plays it.
 
-  It stops when the reply carries `"end": "yes"`. That happens when he says
-  "that's all", "stop", "thanks" or "bye", which never reach the model. It
-  also stops when he says nothing.
+  Then it stops. It only listens again when her reply ends with a question,
+  because a reply without one carries `"end": "yes"`. "That's all", "stop",
+  "thanks" and "bye" end it without reaching the model.
+- **Her voice:** Kokoro `bf_emma`, a warm, mature British woman
+  (`config.yaml` `siri.voice`; `tts.lang_code` must stay `b`). She's
+  synthesised on the Mac. Siri's own voice is never used.
+- **Her personality:** the Siri channel note (`LifeService._note`) makes her
+  an older Englishwoman with dry wit, a little cheeky, with the odd "love".
+  She answers in one short sentence and asks a question only when she
+  can't act without his answer.
 - **One conversation:** each turn is the same text conversation as Telegram
   (`LifeService.chat(text, "siri")`), so the history and memory are shared.
-  Only the reply style changes: a sentence or two, no lists, emoji or links.
-  `src/life/siri.py` also strips any leftover emoji, bars and markdown before
-  Siri reads the reply.
-- **Slow answers:** if a turn takes longer than 40 s (Siri gives up at
-  about a minute), Siri says it's still working and the reply goes to
-  Telegram when it's ready.
-- **Its own key:** `SIRI_TOKEN` in `.env` opens `/siri` and nothing else, so
-  the main `JARVIS_TOKEN` never goes on the phone. To revoke it, change the
-  value and rebuild the Shortcut.
-- **The Shortcut:** it was generated on the Mac and signed with
-  `shortcuts sign --mode anyone`, then added on the iPhone from iCloud Drive.
-  Its actions are:
+  Texting Jarvis on Telegram is the typed version of the same chat.
+  `src/life/siri.py` strips any leftover emoji, bars and markdown before
+  the reply is voiced.
+- **Slow answers:** if a turn takes longer than 40 s (Siri gives up at about
+  a minute), she says she's still working and the reply goes to Telegram.
+- **Its own key:** `SIRI_TOKEN` in `.env` opens `/siri` and its audio and
+  nothing else, so the main `JARVIS_TOKEN` never goes on the phone. To revoke
+  it, change the value and rebuild the Shortcut.
+- **The Shortcut:** it is generated on the Mac (plist), signed with
+  `shortcuts sign --mode anyone`, and sent to the phone. Its actions are:
   - Repeat
-  - Dictate Text
+  - Dictate Text (After Short Pause)
   - Get Contents of URL (POST JSON, `Authorization: Bearer <SIRI_TOKEN>`)
-  - Get Dictionary Value `say` → Speak Text
+  - Get Dictionary Value `audio` → Get Contents of URL → Play Sound
   - Get Dictionary Value `end` → If it has any value → Stop
 
 ---

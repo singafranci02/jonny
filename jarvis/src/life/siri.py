@@ -1,7 +1,8 @@
 """Siri: talk to Jarvis hands-free from the iPhone ("Hey Siri, Jarvis").
 
-A Siri Shortcut loops: dictate, POST /siri, speak the reply, listen again,
-until he says he's done (or says nothing). Each turn is the same text
+The Shortcut (Action button or Siri): dictate, POST /siri, play her reply
+(an mp3 in Jarvis's British female voice, config siri.voice), and stop. It
+only listens again when she asked him something. Each turn is the same text
 conversation as Telegram (one history, one memory); only the reply style
 changes, to a sentence or two that reads well aloud. Siri has its own key,
 SIRI_TOKEN, which opens /siri and nothing else, so the main JARVIS_TOKEN
@@ -69,7 +70,9 @@ async def answer(life, text: str) -> dict:
     except Exception:
         log.exception("siri turn failed")
         return {"say": "Something went wrong on the Mac. Try me on Telegram.", "end": "yes"}
-    return {"say": speakable(reply) or "Done."}
+    say = speakable(reply) or "Done."
+    # one question, one answer: the mic only reopens when she asked him something
+    return {"say": say} if say.endswith("?") else {"say": say, "end": "yes"}
 
 
 async def _text_late(life, task: asyncio.Task) -> None:
