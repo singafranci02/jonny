@@ -77,7 +77,7 @@ def workout_live(coach, lean) -> str:
     if p:
         scan = lean.scans()[-1]
         out += ["## Where you are",
-                f"- Body fat **{p['bf']:g}%** now, target **{p['target_bf']:g}%** "
+                f"- Body fat about **{p['bf']:g}%** now, target **{p['target_bf']:g}%** "
                 f"(about {p['target_weight']:g} kg if you keep your muscle).",
                 f"- **{p['remaining']:g} kg** of fat to go: {p['pct']:g}% of the way.",
                 f"- Last scan {_day(scan['date'])}: {scan['weight_kg']:g} kg, {scan['body_fat_pct']:g}% body fat.", ""]

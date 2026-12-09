@@ -3009,7 +3009,7 @@ def test_plan_pdfs_his_plan_with_live_numbers_one_tap_away(cfg, store, clock, mo
     assert (folder / "Workout plan.pdf").read_bytes().startswith(b"%PDF")
     html = dict(printed)
     workout, eating = html["Workout plan.pdf"], html["Eating plan.pdf"]
-    assert "Where you are" in workout and "Body fat <strong>20%</strong>" in workout and "This week" in workout
+    assert "Where you are" in workout and "Body fat about <strong>20%</strong>" in workout and "This week" in workout
     assert '<li value="4">Curl' in workout  # his numbering survives the supersets
     assert "<h1>Workout plan</h1>" in workout and "<h1>Program</h1>" not in workout
     assert "Your numbers right now" in eating and "Rest day" in eating and "<td>Lunch</td>" in eating
