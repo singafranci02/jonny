@@ -6,6 +6,10 @@ export async function middleware(request: NextRequest) {
   if (pathname.startsWith("/login") || pathname.startsWith("/api/login")) {
     return NextResponse.next();
   }
+  // the Train app opens inside Telegram: the Mac checks Telegram's signature instead
+  if (pathname === "/train" || pathname.startsWith("/api/train/")) {
+    return NextResponse.next();
+  }
   const ok = await isValidSession(request.cookies.get(COOKIE_NAME)?.value);
   if (ok) return NextResponse.next();
 
