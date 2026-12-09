@@ -133,6 +133,7 @@ class LifeService:
         chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
         self.tg = TelegramClient(token) if (tg_enabled and token) else None
         self.owner_chat = int(chat) if chat.lstrip("-").isdigit() else None
+        self.train_app_url = ((self.cfg.get("life", {}) or {}).get("train_app_url") or "").strip() or None
         self.status = {
             "telegram": "not configured" if not self.tg else "starting",
             "bot": None,
@@ -160,12 +161,23 @@ class LifeService:
         if self.tg:
             self._tasks.append(asyncio.ensure_future(self._poll_loop()))
             self._tasks.append(asyncio.ensure_future(self.announce_menu()))
+            self._tasks.append(asyncio.ensure_future(self.set_app_button()))
             self._tasks.append(asyncio.ensure_future(self.resume_cut_off()))
         if self.life.index is not None:  # build the index now, in its own thread
             self.life.index.refresh_soon(min_age=0)
         self._tasks.append(asyncio.ensure_future(self._scheduler_loop()))
         if self.mac is not None and self.mac.enabled:
             self._tasks.append(asyncio.ensure_future(self._mac_loop()))
+
+    async def set_app_button(self) -> None:
+        """The chat's menu button (left of the message box) opens the Train app."""
+        if not (self.train_app_url and self.owner_chat):
+            return
+        try:
+            await self.tg.call("setChatMenuButton", chat_id=self.owner_chat, menu_button={
+                "type": "web_app", "text": "Train", "web_app": {"url": self.train_app_url}})
+        except Exception as e:  # cosmetic: the 📝 button on the Train card works regardless
+            log.warning("menu button not set: %s", e)
 
     async def stop(self) -> None:
         for t in self._tasks:
@@ -337,7 +349,7 @@ class LifeService:
             return
         if (text == board.MENU_TRAIN or text.startswith("/train")) and self._coach():
             await asyncio.to_thread(self.store.log_message, "in", "command", text)
-            await self.tg.send(chat_id, *(await asyncio.to_thread(coaching.today_card, self._coach())))
+            await self.tg.send(chat_id, *(await asyncio.to_thread(coaching.today_card, self._coach(), self.train_app_url)))
             return
         if text == board.MENU_BOARD or text.startswith("/board"):
             await self.send_board(chat_id)
@@ -568,7 +580,7 @@ class LifeService:
                 goal=draft["goal"], lift_days=int(draft["lift_days"]), run_days=int(draft["run_days"]),
                 equipment=draft["equipment"], experience=draft["experience"], minutes=int(draft["minutes"])))
             await asyncio.to_thread(self.store.log_message, "in", "button", "Training program set up", c.area)
-            text, kb = await asyncio.to_thread(coaching.today_card, c)
+            text, kb = await asyncio.to_thread(coaching.today_card, c, self.train_app_url)
             await self.tg.edit_text(chat_id, mid, f"✅ Program ready\n{overview}\n\n{text}", kb)
             return
         if action == "cx":
@@ -585,7 +597,7 @@ class LifeService:
             summary = await asyncio.to_thread(c.finish, int(parts[0]))
             await asyncio.to_thread(self.store.log_message, "in", "button", f"Finished lifting: {summary}", c.area)
             await self.tg.answer_callback(q["id"], "✅ Logged")
-            text, kb = await asyncio.to_thread(coaching.today_card, c)
+            text, kb = await asyncio.to_thread(coaching.today_card, c, self.train_app_url)
             await self.tg.edit_text(chat_id, mid, f"{text}\n\n{summary}", kb)
             return
         elif action == "cr":
@@ -597,7 +609,7 @@ class LifeService:
             return
         else:
             await self.tg.answer_callback(q["id"])
-        await self.tg.edit_text(chat_id, mid, *(await asyncio.to_thread(coaching.today_card, c)))
+        await self.tg.edit_text(chat_id, mid, *(await asyncio.to_thread(coaching.today_card, c, self.train_app_url)))
 
     async def _coach_tick(self) -> None:
         """Keep this week's sessions on the calendar and tick off runs Strava saw."""
@@ -891,7 +903,7 @@ class LifeService:
             except (ValueError, TypeError) as e:
                 await self.tg.send(chat_id, f"Couldn't set that: {e}. Tap ⚖ again.")
                 return True
-            await self.tg.send(chat_id, *(await asyncio.to_thread(coaching.today_card, c)))
+            await self.tg.send(chat_id, *(await asyncio.to_thread(coaching.today_card, c, self.train_app_url)))
         elif pending["kind"] in ("lean_weight", "lean_waist"):
             lean = self._lean()
             weight = pending["kind"] == "lean_weight"

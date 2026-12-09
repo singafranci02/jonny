@@ -318,6 +318,22 @@ you (Telegram / voice / website) ──► Jarvis ── delegate (parallel) ─
   stored as a `[slot]` prefix on the note). Tools: `lean_status`,
   `meal_log`, `usual_meal`, `body_scan_add`, `lean_goal` (Jarvis and the
   Fitness agent).
+- **The Train app** (`src/life/trainapp.py`, page `app/train/page.tsx` on
+  the website): a Telegram Mini App for the gym. 📝 Log in the app on the
+  🏋 Train card (a `web_app` button, config `life.train_app_url`) and the
+  chat's menu button (`setChatMenuButton` at start) open
+  jonnybot.xyz/train inside Telegram. He types the weight and reps per set;
+  `outcome()` turns them into what the ✓/⤴/↓ buttons give (every set at the
+  target: hit; all two or more over: easy; any set under: missed; fewer
+  sets than planned: no change), and a different weight becomes the lift's
+  weight (not in a deload week), so progression is unchanged. Sets are kept
+  in `coach_sets`. Finish (Telegram's main button) runs `coach.finish` and
+  posts the summary in the chat. The page also shows the week (tap a day to
+  log it late), his lifts, the Physique bar and takes a weigh-in. Auth: the
+  page isn't behind the site password; the website's `/api/train/*` proxy
+  forwards Telegram's signed `initData`, which the Mac verifies against the
+  bot token (`verify_init_data`) and the owner's account, on top of the
+  usual bearer token.
 - **His plan as PDFs** (`src/life/plandoc.py`): "Workout plan.pdf" and
   "Eating plan.pdf" at the top of the coach's area folder (Fitness), so the
   Files app on his phone has them next to `Body Scans/`. Each is printed
@@ -575,6 +591,7 @@ Jarvis/  (the brain)
                          google.py (Gmail/Calendar/Drive, several accounts), media.py (voice/photos/files)
                          lean.py (the lean goal: body scans, goal % and day %, meal_log)
                          plandoc.py (workout and eating plan PDFs in the Fitness folder, /plan)
+                         trainapp.py (the Train app: a Telegram Mini App to type in sets, /life/train)
                          siri.py ("Hey Siri, Jarvis": spoken turns of the Telegram chat, /siri)
   tests/                 `make test` (no network): the life organiser + turn-loop hooks
     context.py           assembles profile + memories + knowledge into the prompt

@@ -960,7 +960,7 @@ def setup_step(i: int) -> tuple[str, dict]:
     return f"🏋 Program setup {i + 1}/{len(SETUP_STEPS)}\n{question}", {"inline_keyboard": rows}
 
 
-def today_card(coach: Coach) -> tuple[str, dict]:
+def today_card(coach: Coach, app_url: str | None = None) -> tuple[str, dict]:
     if not coach.profile():
         text, kb = setup_step(0)
         return "No program yet. Six taps and you have one.\n\n" + text, kb
@@ -980,6 +980,8 @@ def today_card(coach: Coach) -> tuple[str, dict]:
         elif s["kind"] == "run" and s["status"] == "planned":
             rows.append([_btn(f"✅ {RUN_TITLE[s['template']]} done", f"cr:{s['id']}:done"),
                          _btn("⏭ Skip", f"cr:{s['id']}:skipped")])
+    if app_url:  # the Train app: type the sets in instead of tapping (Telegram Mini App)
+        rows.insert(0, [{"text": "📝 Log in the app", "web_app": {"url": app_url}}])
     rows.append([_btn("📅 Week", "cv:0"), _btn("Next week", "cv:1"), _btn("📄 Plan", "cp")])
     rows.append([_btn("⚙ Program", "co:0:")])
     return text, {"inline_keyboard": rows}

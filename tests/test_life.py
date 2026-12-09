@@ -3052,3 +3052,89 @@ def test_print_pdf_needs_chrome_and_telegram_sends_files(tmp_path, monkeypatch):
     path, body = seen[0]
     assert path.endswith("/sendDocument") and b'filename="Workout plan.pdf"' in body
     assert b"%PDF-1.4 test" in body and b"Your plan" in body and b"application/pdf" in body
+
+
+def _init_data(token, user_id=42, auth_date=None, extra=None):
+    import hashlib
+    import hmac
+    from urllib.parse import urlencode
+
+    fields = {"auth_date": str(int(auth_date or time.time())), "query_id": "AAE",
+              "user": json.dumps({"id": user_id, "first_name": "F"}), **(extra or {})}
+    check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    return urlencode({**fields, "hash": hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()})
+
+
+def test_train_app_signature_and_reps_to_outcomes():
+    from src.life.trainapp import outcome, verify_init_data
+
+    good = _init_data("123:abc")
+    assert verify_init_data(good, "123:abc")["id"] == 42
+    assert verify_init_data(_init_data("123:abc", extra={"signature": "xyz"}), "123:abc")["id"] == 42
+    for bad, why in ((good, "other-token"), (good.replace("first_name", "last_name"), "123:abc"), ("", "123:abc")):
+        with pytest.raises(ValueError):
+            verify_init_data(bad, why)
+    with pytest.raises(ValueError, match="old"):
+        verify_init_data(_init_data("123:abc", auth_date=time.time() - 8 * 86400), "123:abc")
+
+    assert outcome(8, [8, 8, 8], 3) == "hit"
+    assert outcome(8, [10, 11, 10], 3) == "easy"
+    assert outcome(8, [9, 8, 6], 3) == "missed"
+    assert outcome(8, [8, 8], 3) is None  # a set short: targets hold
+    assert outcome(8, [7], 3) == "missed" and outcome(8, [None, None], 3) is None
+
+
+def test_train_app_logs_sets_finishes_in_the_chat(cfg, store, clock, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.life.coach import Coach, monday
+    from src.life.lean import Lean
+    from src.life.trainapp import make_router
+
+    svc = _service(cfg, store, clock, monkeypatch)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")  # (after _service, which sets its own)
+    svc.life.coach = coach = Coach(store, clock, "fitness")
+    svc.life.lean = Lean(store, clock, [a.id for a in svc.areas], coach)
+    coach.setup("lean", 3, 2, "gym", "mid")
+    coach.set_program([{"title": "Day A", "exercises": [{"exercise": "bench", "sets": 3}, {"exercise": "curl", "sets": 3}]},
+                       {"title": "Day B", "exercises": [{"exercise": "squat", "sets": 3}]},
+                       {"title": "Day C", "exercises": [{"exercise": "dip", "sets": 3}]}], ["tue", "thu", "sat"])
+    week = coach.plan_week(monday(clock.today()) + timedelta(days=7))  # (this week started before the program)
+    sid = next(s["id"] for s in week if s["kind"] == "lift" and s["template"] == "c0")
+    coach.set_weight("bench", 60)
+
+    app = FastAPI()
+    app.include_router(make_router(lambda: svc, lambda: None))
+    client = TestClient(app)
+    hdr = {"x-telegram-init-data": _init_data("123:abc")}
+    assert client.get("/life/train/state").status_code == 401  # not from Telegram
+    assert client.get("/life/train/state", headers={"x-telegram-init-data": _init_data("123:abc", 7)}).status_code == 403
+    st = client.get(f"/life/train/state?sid={sid}", headers=hdr).json()
+    bench = next(x for x in st["session"]["exercises"] if x["key"] == "bench")
+    assert st["ready"] and bench["kg"] == 60 and bench["sets"] >= 3 and bench["loadable"]
+
+    target = bench["reps"]
+    r = client.post("/life/train/lift", headers=hdr, json={"sid": sid, "key": "bench", "kg": 62.5,
+                                                           "reps": [target] * bench["sets"]})
+    b2 = next(x for x in r.json()["session"]["exercises"] if x["key"] == "bench")
+    assert b2["outcome"] == "hit" and [s["reps"] for s in b2["logged"]] == [target] * bench["sets"]
+    assert coach.lift("bench")["load"] == 62.5  # a different weight becomes the weight
+    curl = next(x for x in st["session"]["exercises"] if x["key"] == "curl")
+    client.post("/life/train/lift", headers=hdr, json={"sid": sid, "key": "curl", "kg": 12, "reps": [curl["reps"] - 1]})
+    assert coach.session(sid)["results"] == {"bench": "hit", "curl": "missed"}
+    assert client.post("/life/train/lift", headers=hdr, json={"sid": sid, "key": "squat", "reps": [5]}).status_code == 400
+
+    done = client.post("/life/train/finish", headers=hdr, json={"sid": sid}).json()
+    assert done["message"].startswith("🏋 Day A logged in the app.")
+    assert svc.tg.sent[-1][1] == done["message"]  # the chat keeps the record
+    assert coach.session(sid)["status"] == "done"
+    assert client.post("/life/train/finish", headers=hdr, json={"sid": sid}).json()["message"].endswith("Already finished.")
+    assert client.post("/life/train/weight", headers=hdr, json={"kg": 85.5}).json()["body"]["weight"]["kg"] == 85.5
+
+    from src.life.coach import today_card
+
+    _, kb = today_card(coach, "https://example.test/train")
+    assert kb["inline_keyboard"][0] == [{"text": "📝 Log in the app", "web_app": {"url": "https://example.test/train"}}]
+    assert all("web_app" not in b for row in today_card(coach)[1]["inline_keyboard"] for b in row)
