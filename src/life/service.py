@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from ..context import Conversation
-from . import board, coach as coaching, google as googling, lean as leaning, mac as macjobs, media
+from . import board, coach as coaching, google as googling, lean as leaning, mac as macjobs, media, plandoc
 from .areas import ensure_folders, folder_status, full_disk_access_target, inbox_name, workspace_root
 from .clock import from_iso, parse_days, to_iso, utc_now
 from .telegram import TelegramClient, TelegramError, reminder_keyboard
@@ -62,6 +62,7 @@ HELP = (
     "📝 Log: today in a few taps (with a body scan: protein, eating, training, sleep, salt and alcohol)\n"
     "🎯 Lean goal: send a body scan (InBody, DEXA) and it tracks your % to your target body fat; "
     "tap your weight in the morning brief, and text or photograph meals for protein and calories\n"
+    "/plan: your workout plan, eating plan and latest body scan, as PDFs (also 📄 Plan in 🏋 Train)\n"
     "/strava: connect Strava, so workouts log themselves\n"
     "/google: connect Gmail, Calendar and Drive (as many accounts as you like)\n"
     "🎙 Voice notes, photos and files work too: a receipt, a letter, a screenshot, a PDF\n"
@@ -329,6 +330,10 @@ class LifeService:
             return
         if text.startswith("/strava") or self._strava() and self._strava().looks_like_callback(text):
             await self._on_strava(chat_id, text)
+            return
+        if re.match(r"/plan(@\w+)?(\s|$)", text):
+            await asyncio.to_thread(self.store.log_message, "in", "command", text)
+            await self.send_plan(chat_id)
             return
         if (text == board.MENU_TRAIN or text.startswith("/train")) and self._coach():
             await asyncio.to_thread(self.store.log_message, "in", "command", text)
@@ -665,6 +670,9 @@ class LifeService:
         action, _, rest = (q.get("data") or "").partition(":")
         if action in ("done", "snooze"):
             await self._on_reminder_button(q, message, chat_id, action, rest)
+        elif action == "cp":
+            await self.tg.answer_callback(q["id"])
+            await self.send_plan(chat_id)
         elif action in ("co", "cx", "cw", "cf", "cv", "ct", "cr") and self._coach():
             try:
                 await self._on_coach_button(q, message, chat_id, action, rest)
@@ -1002,6 +1010,7 @@ class LifeService:
                 await asyncio.to_thread(self.store.set_setting, "scheduler_last_sweep", to_iso(utc_now()))
                 await self._due_checkins()
                 await self._maybe_backup()
+                await self._maybe_build_plans()
                 await self._maybe_sync_strava()
                 await self._coach_tick()
                 if self.life.index is not None:  # never blocks: refreshes in its own thread when stale
@@ -1161,6 +1170,53 @@ class LifeService:
 
     def checkin_by_key(self, key: str) -> CheckIn | None:
         return next((c for c in self.checkins if c.key == key), None)
+
+    # ---------------- his plan as PDFs ----------------
+
+    def plan_docs(self) -> plandoc.PlanDocs | None:
+        """The workout and eating plan PDFs in the Fitness folder (the area
+        the coach logs to), or None without one."""
+        coach = self._coach()
+        area = self._area(coach.area if coach is not None else "fitness")
+        if area is None:
+            return None
+        return plandoc.PlanDocs(workspace_root(self.cfg) / area.folder, self.store, self.clock,
+                                coach, getattr(self.life, "lean", None))
+
+    async def send_plan(self, chat_id: int) -> None:
+        docs = self.plan_docs()
+        if docs is None:
+            await self.tg.send(chat_id, "No Fitness folder, so no plan yet.")
+            return
+        await self.tg.typing(chat_id)
+        try:
+            files = await asyncio.to_thread(docs.files)
+        except Exception as e:
+            log.warning("plan PDFs failed: %s", e)
+            await self.tg.send(chat_id, f"Couldn't make the PDFs: {e}")
+            return
+        if not files:
+            await self.tg.send(chat_id, "No plan yet. Text me \"plan my training\" and I'll write one.")
+            return
+        for f in files:
+            await self.tg.send_document(chat_id, f)
+        await asyncio.to_thread(self.store.log_message, "out", "plan", ", ".join(f.name for f in files))
+
+    async def _maybe_build_plans(self) -> None:
+        """Nightly, so the PDFs in iCloud show this week and his latest
+        numbers (rewritten only when something in them changed)."""
+        now = self.clock.now()
+        today = now.date().isoformat()
+        if now.hour < 3 or await asyncio.to_thread(self.store.get_setting, "plan_docs_last") == today:
+            return
+        await asyncio.to_thread(self.store.set_setting, "plan_docs_last", today)
+        docs = self.plan_docs()
+        if docs is None:
+            return
+        try:
+            await asyncio.to_thread(docs.build)
+        except Exception as e:
+            log.warning("nightly plan PDFs failed: %s", e)
 
     async def _maybe_backup(self) -> None:
         now = self.clock.now()

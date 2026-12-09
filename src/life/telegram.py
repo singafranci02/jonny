@@ -8,6 +8,8 @@ service is involved, and if the Mac is off Telegram simply holds messages
 from __future__ import annotations
 
 import asyncio
+import mimetypes
+from pathlib import Path
 
 import httpx
 
@@ -56,6 +58,10 @@ class TelegramClient:
 
     async def call(self, method: str, **params):
         resp = await self._http.post(self._base + method, json={k: v for k, v in params.items() if v is not None})
+        return self._result(method, resp)
+
+    @staticmethod
+    def _result(method: str, resp: httpx.Response):
         try:
             data = resp.json()
         except ValueError:
@@ -102,6 +108,28 @@ class TelegramClient:
             )
             last = msg.get("message_id") if isinstance(msg, dict) else None
         return last
+
+    async def send_document(self, chat_id: int, path: Path, caption: str | None = None) -> int | None:
+        """A file (a PDF, a scan) as a document: it opens full size, and on a
+        phone it can be saved to Files. Retries like a message."""
+        data = {"chat_id": str(chat_id), **({"caption": caption[:1024]} if caption else {})}
+        kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        body = path.read_bytes()
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            last_try = attempt == len(RETRY_DELAYS)
+            try:
+                resp = await self._http.post(self._base + "sendDocument", data=data,
+                                             files={"document": (path.name, body, kind)})
+                msg = self._result("sendDocument", resp)
+                return msg.get("message_id") if isinstance(msg, dict) else None
+            except TelegramError as e:
+                if not (e.code == 429 or (e.code or 0) >= 500) or last_try:
+                    raise
+                await asyncio.sleep(e.retry_after or RETRY_DELAYS[attempt])
+            except httpx.TransportError:
+                if last_try:
+                    raise
+                await asyncio.sleep(RETRY_DELAYS[attempt])
 
     async def get_updates(self, offset: int | None, timeout: int = 50) -> list[dict]:
         return await self.call(

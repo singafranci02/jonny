@@ -318,6 +318,20 @@ you (Telegram / voice / website) ──► Jarvis ── delegate (parallel) ─
   stored as a `[slot]` prefix on the note). Tools: `lean_status`,
   `meal_log`, `usual_meal`, `body_scan_add`, `lean_goal` (Jarvis and the
   Fitness agent).
+- **His plan as PDFs** (`src/life/plandoc.py`): "Workout plan.pdf" and
+  "Eating plan.pdf" at the top of the coach's area folder (Fitness), so the
+  Files app on his phone has them next to `Body Scans/`. Each is printed
+  by headless Chrome (a throwaway profile, never his own) from the plan
+  document he and Jarvis edit (`Training/program.md`,
+  `Nutrition/eating-plan.md`) plus a shaded live section: where he is
+  against the lean goal and this week's sessions (with his working weights
+  once there are any), or his targets for each kind of day. A PDF is
+  rewritten only when its content hash (settings `plan_docs`) changes;
+  the scheduler checks nightly after 3am (`plan_docs_last`). `/plan` or
+  📄 Plan in 🏋 Train (`cp` callback) sends both plus the newest scan
+  (`send_document`, multipart). Lists keep his own numbering ("2. Bench ⟷
+  3. Row", then "4."), so "short on time: 1-4" stays right. Never edit the
+  PDFs; edit the .md files.
 - **Strava** (`src/life/strava.py`, ported from MacroClaw): `/strava` on
   Telegram links an account (OAuth to a localhost address that is pasted
   back); activities then sync every 30 minutes into Fitness `workout` logs,
@@ -560,6 +574,7 @@ Jarvis/  (the brain)
                          mac.py (mac_task: Claude Code jobs on the Mac, from Telegram)
                          google.py (Gmail/Calendar/Drive, several accounts), media.py (voice/photos/files)
                          lean.py (the lean goal: body scans, goal % and day %, meal_log)
+                         plandoc.py (workout and eating plan PDFs in the Fitness folder, /plan)
                          siri.py ("Hey Siri, Jarvis": spoken turns of the Telegram chat, /siri)
   tests/                 `make test` (no network): the life organiser + turn-loop hooks
     context.py           assembles profile + memories + knowledge into the prompt
