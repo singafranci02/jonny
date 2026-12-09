@@ -75,6 +75,10 @@ def require_siri_token(authorization: str = Header(default="")) -> None:
 from .life.api import make_router as _make_life_router  # noqa: E402
 
 app.include_router(_make_life_router(lambda: _state.get("life"), require_token))
+from .life.trainapp import make_router as _make_train_router  # noqa: E402
+
+# the Train app (a Telegram Mini App on the website): typed-in sets, the week, the lifts
+app.include_router(_make_train_router(lambda: _state.get("life"), require_token))
 
 
 def _valid_ticket(ticket: str) -> bool:

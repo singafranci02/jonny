@@ -146,6 +146,7 @@ life:
   owner: Francesco
   timezone: ""                # empty = this Mac's own timezone; or e.g. Europe/London
   db: data/life.db            # reminders, tasks, logs: local SQLite, NEVER in iCloud
+  train_app_url: https://jonnybot.xyz/train   # the Train app (Telegram Mini App); empty = no app button
   # his other projects (folders, GitHub repos) that Jarvis and the area agents may
   # READ: private list, kept out of git. Format: project_sources.example.yaml
   sources_file: data/project_sources.yaml
