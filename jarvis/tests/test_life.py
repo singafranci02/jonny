@@ -457,6 +457,10 @@ class FakeTelegram:
     async def download(self, file_id):
         return self.files[file_id]
 
+    async def send_document(self, chat_id, path, caption=None):
+        self.documents = [*getattr(self, "documents", []), path.name]
+        return len(self.documents)
+
     async def close(self):
         pass
 
@@ -2965,3 +2969,86 @@ def test_siri_talks_hands_free_in_the_telegram_conversation(cfg, store, clock, m
 
     assert asyncio.run(slow()) == {"say": siri.LATE, "end": "yes"}
     assert svc.tg.sent[-1][1] == "Your week: three runs, two lifts."
+
+
+def test_plan_pdfs_his_plan_with_live_numbers_one_tap_away(cfg, store, clock, monkeypatch, tmp_path):
+    from src.life import plandoc
+    from src.life.areas import workspace_root
+    from src.life.coach import today_card
+
+    printed = []
+
+    def fake_print(html, out):
+        printed.append((out.name, html))
+        out.write_bytes(b"%PDF fake")
+
+    monkeypatch.setattr(plandoc, "print_pdf", fake_print)
+    svc = _service(cfg, store, clock, monkeypatch)
+    asyncio.run(svc.send_plan(42))
+    assert svc.tg.sent[-1][1].startswith("No plan yet")  # nothing written yet
+
+    folder = workspace_root(cfg) / svc._area("fitness").folder
+    (folder / "Training").mkdir(parents=True, exist_ok=True)
+    (folder / "Nutrition").mkdir(exist_ok=True)
+    (folder / "Body Scans").mkdir(exist_ok=True)
+    (folder / "Training" / "program.md").write_text(
+        "# Program\n\nIntro.\n\n## Day A\n1. Squat 3 x 5\n2. Bench 3 x 8 ⟷ 3. Row 3 x 8\n4. Curl 3 x 10\n")
+    (folder / "Nutrition" / "eating-plan.md").write_text("# Food\n\n| Meal | kcal |\n|---|---:|\n| Lunch | 600 |\n")
+    for name in ("2026-01-05 scan.pdf", "2026-03-02 scan.pdf", "notes.txt"):
+        (folder / "Body Scans" / name).write_bytes(b"x")
+    from src.life.coach import Coach
+    from src.life.lean import Lean
+
+    svc.life.coach = Coach(store, clock, "fitness")
+    svc.life.lean = Lean(store, clock, [a.id for a in svc.areas], svc.life.coach)
+    svc.life.coach.setup("lean", 3, 2, "gym", "mid")
+    svc.life.lean.add_scan((clock.today() - timedelta(days=10)).isoformat(), weight_kg=90, body_fat_pct=20)
+
+    asyncio.run(svc.send_plan(42))
+    assert svc.tg.documents == ["Workout plan.pdf", "Eating plan.pdf", "2026-03-02 scan.pdf"]
+    assert (folder / "Workout plan.pdf").read_bytes().startswith(b"%PDF")
+    html = dict(printed)
+    workout, eating = html["Workout plan.pdf"], html["Eating plan.pdf"]
+    assert "Where you are" in workout and "Body fat <strong>20%</strong>" in workout and "This week" in workout
+    assert '<li value="4">Curl' in workout  # his numbering survives the supersets
+    assert "<h1>Workout plan</h1>" in workout and "<h1>Program</h1>" not in workout
+    assert "Your numbers right now" in eating and "Rest day" in eating and "<td>Lunch</td>" in eating
+
+    # unchanged: nothing is reprinted; a change reprints just that plan
+    printed.clear()
+    q = {"id": "cb", "data": "cp", "message": {"chat": {"id": 42}, "message_id": 9}}
+    asyncio.run(svc._on_button(q))
+    assert printed == [] and svc.tg.documents[-3:] == ["Workout plan.pdf", "Eating plan.pdf", "2026-03-02 scan.pdf"]
+    (folder / "Nutrition" / "eating-plan.md").write_text("# Food\n\nMore protein.\n")
+    asyncio.run(svc._on_message({"chat": {"id": 42}, "text": "/plan"}))
+    assert [name for name, _ in printed] == ["Eating plan.pdf"]
+
+    text, kb = today_card(svc.life.coach)
+    assert {"text": "📄 Plan", "callback_data": "cp"} in [b for row in kb["inline_keyboard"] for b in row]
+    assert "/plan" in __import__("src.life.service", fromlist=["HELP"]).HELP
+
+
+def test_print_pdf_needs_chrome_and_telegram_sends_files(tmp_path, monkeypatch):
+    import httpx
+
+    import src.life.telegram as T
+    from src.life import plandoc
+
+    with pytest.raises(RuntimeError, match="Chrome"):
+        plandoc.print_pdf("<p>x</p>", tmp_path / "x.pdf", chrome=str(tmp_path / "no-chrome"))
+    assert not (tmp_path / "x.pdf").exists()
+
+    seen = []
+
+    def handler(request: httpx.Request):
+        seen.append((request.url.path, request.content))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 11}})
+
+    tg = T.TelegramClient("x")
+    tg._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    f = tmp_path / "Workout plan.pdf"
+    f.write_bytes(b"%PDF-1.4 test")
+    assert asyncio.run(tg.send_document(42, f, caption="Your plan")) == 11
+    path, body = seen[0]
+    assert path.endswith("/sendDocument") and b'filename="Workout plan.pdf"' in body
+    assert b"%PDF-1.4 test" in body and b"Your plan" in body and b"application/pdf" in body

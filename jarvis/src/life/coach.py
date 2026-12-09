@@ -980,7 +980,8 @@ def today_card(coach: Coach) -> tuple[str, dict]:
         elif s["kind"] == "run" and s["status"] == "planned":
             rows.append([_btn(f"✅ {RUN_TITLE[s['template']]} done", f"cr:{s['id']}:done"),
                          _btn("⏭ Skip", f"cr:{s['id']}:skipped")])
-    rows.append([_btn("📅 Week", "cv:0"), _btn("Next week", "cv:1"), _btn("⚙ Program", "co:0:")])
+    rows.append([_btn("📅 Week", "cv:0"), _btn("Next week", "cv:1"), _btn("📄 Plan", "cp")])
+    rows.append([_btn("⚙ Program", "co:0:")])
     return text, {"inline_keyboard": rows}
 
 
