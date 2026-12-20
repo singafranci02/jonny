@@ -10,6 +10,10 @@ export async function middleware(request: NextRequest) {
   if (pathname === "/train" || pathname.startsWith("/api/train/")) {
     return NextResponse.next();
   }
+  // Gambly's odds board opens inside Telegram too: Gambly checks its own key
+  if (pathname === "/gambly" || pathname.startsWith("/gambly/")) {
+    return NextResponse.next();
+  }
   const ok = await isValidSession(request.cookies.get(COOKIE_NAME)?.value);
   if (ok) return NextResponse.next();
 
