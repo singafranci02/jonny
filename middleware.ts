@@ -10,6 +10,11 @@ export async function middleware(request: NextRequest) {
   if (pathname === "/train" || pathname.startsWith("/api/train/")) {
     return NextResponse.next();
   }
+  // Jarvis Japanese opens inside Telegram (or Safari from the /jp message): the Mac checks
+  // Telegram's signature or the message's signed link token
+  if (pathname === "/jp" || pathname.startsWith("/jp/") || pathname.startsWith("/api/jp/")) {
+    return NextResponse.next();
+  }
   // Gambly's odds board opens inside Telegram too: Gambly checks its own key
   if (pathname === "/gambly" || pathname.startsWith("/gambly/")) {
     return NextResponse.next();
